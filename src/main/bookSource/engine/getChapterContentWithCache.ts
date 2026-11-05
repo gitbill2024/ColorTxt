@@ -121,7 +121,7 @@ export async function getChapterContentWithCache(
   return finalize(content, false);
 }
 
-/** 番茄源正文：优先本地缓存，miss 才调用 fqapp 后端，成功后写缓存。 */
+/** 番茄源正文：优先本地缓存，miss 才调用内置核心，成功后写缓存。 */
 async function getFanqieContentWithCache(
   chapterUrl: string,
   bookInput: ChapterContentBook | Partial<Book>,

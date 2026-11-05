@@ -240,11 +240,13 @@ function buildChapterDocumentSymbols(
 /**
  * 注册文档符号供粘性滚动（outlineModel）使用；不注册折叠区，避免章节标题旁出现可点击折叠把手。
  * `getChapters` 应在每次 `setChapters` 后返回最新快照。
+ * 同语言的多个阅读器可同时挂载，须通过 `getModel` 将章节限定到所属正文。
  */
 export function registerChapterStickyScrollProviders(
   monacoApi: typeof monaco,
   languageId: string,
   getChapters: () => ChapterStickyLine[],
+  getModel: () => monaco.editor.ITextModel | null,
 ): ChapterStickyScrollProvidersHandle {
   const disposables: monaco.IDisposable[] = [];
   const documentSymbolsChanged =
@@ -253,6 +255,7 @@ export function registerChapterStickyScrollProviders(
   const documentSymbolProvider = {
     onDidChange: documentSymbolsChanged.event,
     provideDocumentSymbols(model: monaco.editor.ITextModel) {
+      if (model !== getModel()) return [];
       return buildChapterDocumentSymbols(
         monacoApi,
         model,

@@ -6,10 +6,12 @@ import type {
   SearchBookItem,
 } from "@shared/bookSource/types";
 import { isTextBookSource } from "@shared/bookSource/types";
+import { isFanqieSource } from "@shared/fanqie/types";
 
 import { searchMatchTier, searchResultRelevance } from "@shared/bookSource/url";
 
 import { searchBook } from "./engine/webBook";
+import { fanqieSearchHasMore } from "../fanqie/service";
 
 import {
   getBookSource,
@@ -143,7 +145,7 @@ function sessionHasMore(session: SearchSession): boolean {
   return false;
 }
 
-/** searchUrl 未含 {{page}} / <p1,p2> 等分页占位时，仅请求第一页 */
+/** 普通书源无分页占位时仅请求第一页；内置番茄源单独使用上游游标。 */
 function searchUrlSupportsPagination(source: BookSourceRecord): boolean {
   const url = source.searchUrl?.trim() ?? "";
   if (!url) return false;
@@ -167,16 +169,17 @@ function countAppendableItems(
   return count;
 }
 
-function initSourceState(
+async function initSourceState(
   session: SearchSession,
   source: BookSourceRecord,
   itemCount: number,
   failed: boolean,
-): void {
+): Promise<void> {
   session.sourceStates.set(source.bookSourceUrl, {
     nextPage: 2,
-    hasMore:
-      !failed && itemCount > 0 && searchUrlSupportsPagination(source),
+    hasMore: !failed && (isFanqieSource(source)
+      ? await fanqieSearchHasMore(session.key, 1)
+      : itemCount > 0 && searchUrlSupportsPagination(source)),
   });
 }
 
@@ -255,7 +258,7 @@ async function runInitialSearch(
 
         if (!session.cancelled) {
           appendItems(session, items);
-          initSourceState(session, source, items.length, failed);
+          await initSourceState(session, source, items.length, failed);
         }
 
         const summary = failed
@@ -334,7 +337,9 @@ async function runLoadMore(session: SearchSession): Promise<void> {
         state.nextPage = page + 1;
         const newCount = countAppendableItems(session, items);
         if (items.length) appendItems(session, items);
-        state.hasMore = !failed && newCount > 0;
+        state.hasMore = !failed && (isFanqieSource(source)
+          ? await fanqieSearchHasMore(session.key, page)
+          : newCount > 0);
 
         completed += 1;
         session.emit({ searchId, type: "progress", completed, total });

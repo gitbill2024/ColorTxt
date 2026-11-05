@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
 import AppModal from "../../components/AppModal.vue";
+import type { TxtFileItem } from '../../services/fileListService';
+import type { FileMetaRecord, ReaderAnnotationRecord, HighlightWordsByIndex } from '../../stores/fileMetaStore';
 import AppTabBar from "../../components/AppTabBar.vue";
 import IconButton from "../../components/IconButton.vue";
 import SwitchToggle from "../../components/SwitchToggle.vue";
@@ -82,6 +84,7 @@ import {
   type FileCategoryDefinition,
 } from "../../constants/fileCategories";
 import {
+  FIND_BOOK_SIDEBAR_MIN_WIDTH,
   GITHUB_REPO_URL,
   persistKey,
   persistedSettingsChangedEvent,
@@ -109,11 +112,11 @@ import {
 import "../bookSourceToolbar.css";
 import "./findBookListShared.css";
 
-const mainTab = ref<"bookshelf" | "search" | "discover">(
+const mainTab = ref<"bookshelf" | "search" | "discover" | "fanqie">(
   (() => {
     try {
       const tab = new URLSearchParams(window.location.search).get("tab");
-      if (tab === "bookshelf") return "bookshelf";
+      if (tab === "bookshelf" || tab === "fanqie") return tab;
     } catch {
       /* ignore */
     }
@@ -324,9 +327,21 @@ async function onBookshelfUpdateLogs() {
 
 const props = withDefaults(
   defineProps<{
+    localFiles?: TxtFileItem[];
     standalone?: boolean;
+    /** 主窗口中的集成视图由 App 控制显示；保持组件挂载以保留搜索与书架状态。 */
+    visible?: boolean;
+    /** 在主窗口的统一导航下以内嵌页面呈现，不显示旧找书窗口标题栏。 */
+    embedded?: boolean;
+    embeddedClass?: string;
+    /** 与主窗口左侧工具面板共用的正文列宽度（不含图标栏）。 */
+    sidebarPanelWidth?: number;
+    /** 主窗口导航控制的页面；独立找书窗口仍使用自身标签状态。 */
+    activeMainTab?: "bookshelf" | "search" | "discover" | "fanqie";
+    fileMetaRecords?: FileMetaRecord[];
+    highlightWordsByIndexGlobal?: HighlightWordsByIndex;
   }>(),
-  { standalone: false },
+  { standalone: false, embedded: false },
 );
 
 const findBookSettings = useFindBookSettings();
@@ -362,20 +377,46 @@ const appUpdateFlowRef = useTemplateRef<{
 }>("appUpdateFlowRef");
 
 const emit = defineEmits<{
+  readerOpenChange: [open: boolean];
+  readerSidebarChange: [tab: "chapters" | null];
+  readLocalFile: [path: string];
+  removeLocalFile: [path: string];
   close: [];
   goMain: [];
+  "update:activeMainTab": [tab: "bookshelf" | "search" | "discover" | "fanqie"];
+  onlineUpsertReaderAnnotation: [payload: { path: string; annotation: ReaderAnnotationRecord }];
+  onlineRemoveReaderAnnotation: [payload: { path: string; id: string }];
+  onlineSetReaderAnnotations: [payload: { path: string; annotations: ReaderAnnotationRecord[] }];
+  onlineAddHighlightTerm: [payload: { path: string; text: string; colorIndex: number }];
+  askAiWithQuote: [text: string];
 }>();
 
 const modelValue = defineModel<boolean>({ default: false });
+const bookshelfSourceFilter = ref<'local' | 'find'>('find');
+const bookshelfSourceItems = [
+  { kind: 'item' as const, id: 'local', label: '本地' },
+  { kind: 'item' as const, id: 'find', label: '找书' },
+];
 
 const panelOpen = computed({
-  get: () => (props.standalone ? true : modelValue.value),
+  get: () =>
+    props.embedded || props.standalone
+      ? (props.visible ?? true)
+      : modelValue.value,
   set: (open) => {
-    if (!props.standalone) modelValue.value = open;
+    if (!props.standalone && !props.embedded) modelValue.value = open;
   },
 });
 
-const query = ref("");
+const sourceQuery = ref("");
+const fanqieQuery = ref("");
+const query = computed({
+  get: () => (mainTab.value === "fanqie" ? fanqieQuery.value : sourceQuery.value),
+  set: (value: string) => {
+    if (mainTab.value === "fanqie") fanqieQuery.value = value;
+    else sourceQuery.value = value;
+  },
+});
 const searchInputRef = ref<HTMLInputElement | null>(null);
 const searchInputFocused = ref(false);
 const searchHistory = ref<string[]>(loadFindBookSearchHistory());
@@ -390,6 +431,18 @@ const showBookReader = ref(false);
 const bookDetailPanelRef = ref<InstanceType<typeof BookDetailPanel> | null>(null);
 const bookReaderPanelRef = ref<InstanceType<typeof FindBookReaderPanel> | null>(
   null,
+);
+const bookDetailSidebarWidth = computed(() =>
+  Math.max(
+    FIND_BOOK_SIDEBAR_MIN_WIDTH,
+    (showBookReader.value ? bookReaderPanelRef.value?.sidebarPanelWidth : undefined) ??
+      props.sidebarPanelWidth ?? FIND_BOOK_SIDEBAR_MIN_WIDTH,
+  ),
+);
+const bookDetailOffsetStyle = computed(() =>
+  props.embedded && showBookDetail.value && !showBookReader.value
+    ? { marginLeft: `${bookDetailSidebarWidth.value}px` }
+    : undefined,
 );
 const replaceRuleEditFormatMode = computed(
   () => bookReaderPanelRef.value?.readerEditMode === true,
@@ -478,7 +531,7 @@ function buildSearchOptions() {
     precisionSearch?: boolean;
     excludeSourceUrls?: string[];
   } = {};
-  if (fanqieOnly.value) {
+  if (mainTab.value === "fanqie" || fanqieOnly.value) {
     // 仅番茄：无论是否限定其它源，都只搜番茄
     opts.sourceUrls = [FANQIE_SOURCE_URL];
   } else {
@@ -496,23 +549,40 @@ function rerunSearchIfNeeded() {
   void search(k, buildSearchOptions());
 }
 
-const {
-  searching,
-  pageLoading,
-  searchPage,
-  searchHasMore,
-  searchPhase,
-  searchKey,
-  progress,
-  results,
-  searchLogs,
-  searchSourceErrors,
-  searchSourceStats,
-  search,
-  loadMore,
-  cancel,
-  clearShortCircuitSearch,
-} = useBookSourceSearch();
+const sourceSearch = useBookSourceSearch();
+const fanqieSearch = useBookSourceSearch();
+const activeSearch = computed(() =>
+  mainTab.value === "fanqie" ? fanqieSearch : sourceSearch,
+);
+const searching = computed(() => activeSearch.value.searching.value);
+const pageLoading = computed(() => activeSearch.value.pageLoading.value);
+const searchPage = computed(() => activeSearch.value.searchPage.value);
+const searchHasMore = computed(() => activeSearch.value.searchHasMore.value);
+const searchPhase = computed(() => activeSearch.value.searchPhase.value);
+const searchKey = computed(() => activeSearch.value.searchKey.value);
+const progress = computed(() => activeSearch.value.progress.value);
+const results = computed(() => activeSearch.value.results.value);
+const searchLogs = computed(() => activeSearch.value.searchLogs.value);
+const searchSourceErrors = computed(
+  () => activeSearch.value.searchSourceErrors.value,
+);
+const searchSourceStats = computed(
+  () => activeSearch.value.searchSourceStats.value,
+);
+const search = (
+  key: string,
+  options?: {
+    sourceUrls?: string[];
+    precisionSearch?: boolean;
+    excludeSourceUrls?: string[];
+  },
+) => activeSearch.value.search(key, options);
+const loadMore = () => activeSearch.value.loadMore();
+const cancel = () => activeSearch.value.cancel();
+const clearShortCircuitSearch = () => {
+  sourceSearch.clearShortCircuitSearch();
+  fanqieSearch.clearShortCircuitSearch();
+};
 /** 搜索结果 VirtualList 可见窗（含 overscan）对应的书籍 id，用于封面懒解析 */
 const searchVisibleCoverIds = ref<string[]>([]);
 const { getCoverUrl, isCoverPending } = useBookshelfCoverUrls(results, {
@@ -535,19 +605,37 @@ const hasEnabledSearchSources = ref(true);
  * 有效「有搜索源」：特指某书源时视为只启用了该书源（与全局是否另有启用源无关）。
  */
 const hasEffectiveSearchSources = computed(
-  () => Boolean(searchScope.value) || hasEnabledSearchSources.value,
+  () =>
+    mainTab.value === "fanqie"
+      ? hasFanqieSearchSource.value
+      : Boolean(searchScope.value) || hasEnabledSearchSources.value,
 );
+const hasFanqieSearchSource = ref(false);
+let searchSourceCountsLoaded = false;
+let searchSourceCountsLoading: Promise<void> | null = null;
 
-async function refreshHasEnabledSearchSources() {
-  hasEnabledSearchSources.value =
-    (await countEligibleSearchSources()) > 0;
-  if (hasEnabledSearchSources.value) {
-    clearShortCircuitSearch();
+async function refreshHasEnabledSearchSources(force = false) {
+  if (searchSourceCountsLoading) return searchSourceCountsLoading;
+  if (searchSourceCountsLoaded && !force) return;
+  searchSourceCountsLoading = (async () => {
+    const [allCount, fanqieCount] = await Promise.all([
+      countEligibleSearchSources(),
+      countEligibleSearchSources({ sourceUrls: [FANQIE_SOURCE_URL] }),
+    ]);
+    hasEnabledSearchSources.value = allCount > 0;
+    hasFanqieSearchSource.value = fanqieCount > 0;
+    searchSourceCountsLoaded = true;
+    if (hasEnabledSearchSources.value) clearShortCircuitSearch();
+  })();
+  try {
+    await searchSourceCountsLoading;
+  } finally {
+    searchSourceCountsLoading = null;
   }
 }
 
 async function onBookSourcesChanged() {
-  await refreshHasEnabledSearchSources();
+  await refreshHasEnabledSearchSources(true);
   void discoverPanelRef.value?.refreshSources?.();
 }
 
@@ -657,7 +745,7 @@ function onSearchScroll(ev: Event) {
 
 async function tryAutoLoadMoreSearch() {
   await nextTick();
-  if (mainTab.value !== "search") return;
+  if (mainTab.value !== "search" && mainTab.value !== "fanqie") return;
   const el = findBookBodyRef.value;
   if (!el || pageLoading.value || !searchHasMore.value || !hasResults.value) {
     return;
@@ -798,6 +886,7 @@ const {
   defaultShortcutBindings,
   applyShortcutBindings,
 } = useFindBookPanelShortcuts({
+  enabled: panelOpen,
   showBookReader,
   openSettings,
   openColorScheme,
@@ -948,6 +1037,7 @@ function raiseOrOpenBookDetail() {
  * 特例：从详情再次唤起「已存在的」阅读器时关闭详情，避免叠层干扰阅读。
  */
 function raiseOrOpenBookReader(chapterIndex?: number) {
+  if (props.embedded) showBookDetail.value = false;
   if (showBookReader.value) {
     bookReaderPanelRef.value?.bringToFront?.();
     if (chapterIndex != null) {
@@ -992,6 +1082,8 @@ function onChapterCacheCleared() {
 
 /** 关闭阅读器后，若详情仍开着则刷新其目录缓存勾标 */
 watch(showBookReader, (open, wasOpen) => {
+  emit('readerOpenChange', open);
+  if (!open) emit('readerSidebarChange', null);
   if (wasOpen && !open) {
     bookshelfReaderOpenGen += 1;
     readerTocLoading.value = false;
@@ -1345,7 +1437,12 @@ onMounted(() => {
   );
   window.addEventListener("storage", onBookshelfCategoryCatalogStorage);
   offActivateTab = window.colorTxt.onFindBookActivateTab((tab) => {
-    if (tab === "bookshelf" || tab === "search" || tab === "discover") {
+    if (
+      tab === "bookshelf" ||
+      tab === "search" ||
+      tab === "discover" ||
+      tab === "fanqie"
+    ) {
       mainTab.value = tab;
     }
   });
@@ -1368,7 +1465,7 @@ onBeforeUnmount(() => {
 });
 
 watch(modelValue, (open) => {
-  if (props.standalone) return;
+  if (props.standalone || props.embedded) return;
   if (!open) {
     searchScope.value = null;
     precisionSearch.value = false;
@@ -1390,17 +1487,25 @@ watch(modelValue, (open) => {
 });
 
 watch(mainTab, (tab) => {
+  emit("update:activeMainTab", tab);
+  searchInputFocused.value = false;
   closeMoreMenu();
   closeSearchOptionsMenu();
   closeBookshelfToolbarMoreMenu();
   if (tab !== "bookshelf") {
     bookshelfPanelRef.value?.exitManage();
   }
-  if (tab === "search") {
+  if (tab === "search" || tab === "fanqie") {
     void refreshHasEnabledSearchSources();
-    void tryAutoLoadMoreSearch();
   }
 });
+
+watch(
+  () => props.activeMainTab,
+  (tab) => {
+    if (tab && tab !== mainTab.value) mainTab.value = tab;
+  },
+);
 
 watch(showBookSourcePanel, (open, wasOpen) => {
   if (wasOpen && !open) {
@@ -1416,6 +1521,16 @@ function onBack() {
   modelValue.value = false;
 }
 
+defineExpose({
+  showPage(tab: 'bookshelf' | 'search' | 'discover' | 'fanqie') {
+    showBookReader.value = false;
+    showBookDetail.value = false;
+    mainTab.value = tab;
+  },
+  toggleReaderChapters() { bookReaderPanelRef.value?.toggleChapters(); },
+  toggleReaderSearch() { bookReaderPanelRef.value?.toggleSearch(); },
+});
+
 </script>
 
 <template>
@@ -1423,17 +1538,19 @@ function onBack() {
     v-model="panelOpen"
     title=""
     fullscreen
-    panel-class="findBookPanel"
+    :embedded="embedded"
+    :embedded-class="embeddedClass"
+    :panel-class="embedded && showBookReader ? 'findBookPanel findBookPanel--reading' : 'findBookPanel'"
     :mask-closable="false"
     :esc-closable="false"
     :show-close-button="false"
     :body-scroll="false"
   >
     <template #headerPrefix>
-      <div class="findBookHeaderBar">
+      <div class="findBookHeaderBar" :style="bookDetailOffsetStyle">
         <div class="findBookHeaderSide findBookHeaderSide--start">
           <button
-            v-if="standalone"
+            v-if="standalone && !embedded"
             type="button"
             class="findBookHomeBtn"
             :title="goMainTitle"
@@ -1444,26 +1561,40 @@ function onBack() {
             <span class="findBookHomeLabel">主界面</span>
           </button>
           <IconButton
-            v-else
+            v-else-if="!embedded"
             :icon-html="icons.back"
             title="返回"
             aria-label="返回"
             @click="onBack"
           />
+          <span v-else class="findBookWorkspaceLabel">
+            {{
+              mainTab === "fanqie"
+                ? "番茄"
+                : mainTab === "bookshelf"
+                  ? "书架"
+                  : mainTab === "discover"
+                    ? "发现"
+                    : "书源"
+            }}
+          </span>
         </div>
         <div class="findBookHeaderCenter">
           <AppTabBar
+            v-if="!embedded"
             v-model:active-tab="mainTab"
             class="findBookMainTabs"
             aria-label="找书分类"
             :tabs="[
               { id: 'bookshelf', label: '书架', iconHtml: icons.bookshelf },
               { id: 'search', label: '找书', iconHtml: icons.find },
+              { id: 'fanqie', label: '番茄', iconHtml: icons.fanqie },
               { id: 'discover', label: '发现', iconHtml: icons.explore },
             ]"
           />
         </div>
         <div class="findBookHeaderSide findBookHeaderSide--end">
+          <AppTabBar v-if="embedded && mainTab === 'bookshelf'" v-model:active-tab="bookshelfSourceFilter" class="bookshelfSourceSwitch" :tabs="bookshelfSourceItems" aria-label="书架来源" />
           <div v-if="webDavEnabled" ref="webDavBtnRef" class="findBookHeaderWebDav">
             <IconButton
               :icon-html="icons.webDav"
@@ -1498,8 +1629,8 @@ function onBack() {
         </div>
       </div>
     </template>
-    <div class="findBookShell">
-      <header v-if="mainTab === 'search'" class="bookSourceToolbarHeader">
+    <div v-show="!embedded || !showBookReader" class="findBookShell" :style="bookDetailOffsetStyle">
+      <header v-if="mainTab === 'search' || mainTab === 'fanqie'" class="bookSourceToolbarHeader">
         <div class="findBookSearchCombo">
           <div class="findBookSearchField">
             <span class="findBookSearchIcon" aria-hidden="true" v-html="icons.find" />
@@ -1516,7 +1647,7 @@ function onBack() {
                 <span class="findBookScopeTagRemoveIcon" v-html="icons.close" />
               </button>
             </div>
-            <div v-if="fanqieOnly" class="findBookScopeTag">
+            <div v-if="fanqieOnly && mainTab === 'search'" class="findBookScopeTag">
               <span class="findBookScopeTagLabel">仅番茄搜索</span>
               <button
                 type="button"
@@ -1547,7 +1678,7 @@ function onBack() {
               v-model="query"
               class="findBookSearchInput"
               type="search"
-              placeholder="搜索书名、作者"
+              :placeholder="mainTab === 'fanqie' ? '搜索番茄小说' : '搜索书名、作者'"
               enterkeyhint="search"
               :disabled="searching"
               @focus="onSearchFocus"
@@ -1956,9 +2087,13 @@ function onBack() {
       </AppShellMenuTeleport>
 
       <FindBookshelfPanel
+        :local-files="localFiles"
+        :source-filter="bookshelfSourceFilter"
+        @read-local-file="emit('readLocalFile', $event)"
+        @remove-local-file="emit('removeLocalFile', $event)"
         ref="bookshelfPanelRef"
         v-show="mainTab === 'bookshelf'"
-        :active="mainTab === 'bookshelf'"
+        :active="panelOpen && !showBookReader && mainTab === 'bookshelf'"
         :filter="bookshelfFilter"
         :category-filter="bookshelfCategoryFilter"
         :category-catalog="bookshelfCategoryCatalog"
@@ -1972,7 +2107,7 @@ function onBack() {
         @managing-change="bookshelfManaging = $event"
       />
 
-      <div v-show="mainTab === 'search'" class="findBookSearchPane">
+      <div v-show="mainTab === 'search' || mainTab === 'fanqie'" class="findBookSearchPane">
         <div v-if="showSearchStatus" class="findBookStatus">
           <div
             v-if="pageLoading"
@@ -1999,6 +2134,7 @@ function onBack() {
             </span>，共
             <span class="findBookStatusEm findBookStatusEm--warning">{{ results.length }}</span>
             个结果
+            <span v-if="searchHasMore && !pageLoading">，下滑继续加载</span>
           </span>
           <IconButton
             v-if="showSearchLogsBtn"
@@ -2095,6 +2231,14 @@ function onBack() {
             >
               加载中<LoadingDotsBounce />
             </div>
+            <button
+              v-else-if="searchHasMore && hasResults"
+              type="button"
+              class="findBookResultsLoading link"
+              @click="loadMore"
+            >
+              加载更多
+            </button>
           </div>
         </div>
       </div>
@@ -2103,7 +2247,7 @@ function onBack() {
         ref="discoverPanelRef"
         v-show="mainTab === 'discover'"
         :filter="discoverFilter"
-        :active="mainTab === 'discover'"
+        :active="panelOpen && !showBookReader && mainTab === 'discover'"
         @open-book="onOpenBook"
         @explore-active-change="discoverExploreActive = $event"
         @search-source="onSearchFromSource"
@@ -2111,18 +2255,27 @@ function onBack() {
       />
     </div>
 
-    <BookDetailPanel
-      ref="bookDetailPanelRef"
-      v-model="showBookDetail"
-      :item="selectedBook"
-      :download-dir="effectiveDownloadDir"
-      :cache-dir="effectiveCacheDir"
-      :category-catalog="bookshelfCategoryCatalog"
-      @file-downloaded="onBookDownloaded"
-      @read-chapter="onReadChapter"
-      @chapter-cache-cleared="onChapterCacheCleared"
-      @search-source="onSearchFromSource"
-    />
+    <div
+      class="findBookDetailHost"
+      :class="{ 'findBookDetailHost--embedded': embedded }"
+      :data-reader-sidebar-root="embedded || undefined"
+      v-show="!embedded || showBookDetail"
+      :style="embedded ? { width: `${bookDetailSidebarWidth}px` } : undefined"
+    >
+      <BookDetailPanel
+        ref="bookDetailPanelRef"
+        v-model="showBookDetail"
+        :embedded="embedded"
+        :item="selectedBook"
+        :download-dir="effectiveDownloadDir"
+        :cache-dir="effectiveCacheDir"
+        :category-catalog="bookshelfCategoryCatalog"
+        @file-downloaded="onBookDownloaded"
+        @read-chapter="onReadChapter"
+        @chapter-cache-cleared="onChapterCacheCleared"
+        @search-source="onSearchFromSource"
+      />
+    </div>
 
     <FileCategoryManageModal
       v-model="bookshelfCategoryManageOpen"
@@ -2132,13 +2285,17 @@ function onBack() {
 
     <FindBookReaderPanel
       ref="bookReaderPanelRef"
-      v-if="selectedBook && readerDetail"
+      :embedded="embedded"
+      v-if="showBookReader && selectedBook && readerDetail"
       v-model="showBookReader"
       :item="selectedBook"
       :detail="readerDetail"
       :chapters="readerChapters"
       :initial-chapter-index="readerInitialChapterIndex"
       :toc-loading="readerTocLoading"
+      :file-meta-records="props.fileMetaRecords"
+      :highlight-words-by-index-global="props.highlightWordsByIndexGlobal"
+      @reader-sidebar-change="emit('readerSidebarChange', $event)"
       @open-settings="onOpenSettingsFromReader"
       @open-color-scheme="onOpenColorSchemeFromReader"
       @open-book-detail="onOpenBookDetailFromReader"
@@ -2147,6 +2304,11 @@ function onBack() {
       @open-text-replace="onOpenReplaceRules"
       @search-source="onSearchFromSource"
       @open-speak-settings="showVoiceReadSpeakSettingsPanel = true"
+      @online-upsert-reader-annotation="emit('onlineUpsertReaderAnnotation', $event)"
+      @online-remove-reader-annotation="emit('onlineRemoveReaderAnnotation', $event)"
+      @online-set-reader-annotations="emit('onlineSetReaderAnnotations', $event)"
+      @online-add-highlight-term="emit('onlineAddHighlightTerm', $event)"
+      @ask-ai-with-quote="emit('askAiWithQuote', $event)"
     />
 
     <FindBookSettingsPanel
@@ -2203,6 +2365,10 @@ function onBack() {
 </template>
 
 <style>
+.bookshelfSourceSwitch { width: auto; border: 0; }
+.bookshelfSourceSwitch :deep(.tabs) { gap: 0; }
+.bookshelfSourceSwitch :deep(.tabBtn) { padding: 7px 10px; }
+.appModalPanel.findBookPanel--reading > .appModalPanelHeader { display: none; }
 .appModalPanel.findBookPanel .appModalBody {
   padding: 0;
   flex: 1;
@@ -2252,6 +2418,22 @@ function onBack() {
 </style>
 
 <style scoped>
+.findBookDetailHost {
+  display: contents;
+}
+.findBookDetailHost--embedded {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  z-index: 20;
+  max-width: 100%;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  border-right: 1px solid var(--border);
+  background: var(--panel);
+}
 .findBookHomeBtn {
   box-sizing: border-box;
   display: inline-flex;
@@ -2561,6 +2743,13 @@ function onBack() {
 }
 .findBookHistory {
   padding: 10px;
+}
+.findBookWorkspaceLabel {
+  padding-left: 10px;
+  color: var(--tab-fg-active);
+  font-size: 14px;
+  font-weight: 600;
+  white-space: nowrap;
 }
 .findBookHistoryHead {
   display: flex;

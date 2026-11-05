@@ -15,6 +15,7 @@ import {
 } from "@shared/bookSource/replaceRuleApply";
 import { listReplaceRulesLocal } from "../replaceRuleLocalStore";
 import { formatPhysicalPlainTextForReader } from "../../reader/readerDisplayPipeline";
+import { physicalLineToChapterTitleDisplayLine } from "../../reader/lineMapping";
 import type { ChapterTitleBlankMode } from "../../constants/appUi";
 import type { ReaderViewportRestoreAnchor } from "../../reader/readerViewportAnchor";
 import { applyTextDisplayConverts } from "../../services/textConvertApply";
@@ -118,15 +119,34 @@ export function useFindBookChapterSession(deps: FindBookChapterSessionDeps) {
   const lastReaderPhysicalLines = ref<string[]>([]);
   /** 最近一次写入 ReaderMain 的展示正文（摸鱼热换章用，不依赖隐藏窗 Monaco） */
   const lastRenderedReaderText = ref("");
+  const renderedReaderLines = computed(() => lastRenderedReaderText.value.split("\n"));
 
   function viewportDisplayLineToPhysicalLine(displayLine: number): number {
     const v = Math.max(1, Math.floor(displayLine));
+    if (readerEditMode.value) return v;
     const map = lastDisplayLineToPhysicalLine.value;
     if (!map?.length) return v;
     const idx = v - 1;
     if (idx < 0) return 1;
     if (idx >= map.length) return map[map.length - 1] ?? v;
     return map[idx]!;
+  }
+
+  function getDisplayLineContent(displayLine: number): string {
+    const line = Math.max(1, Math.floor(displayLine));
+    const reader = deps.readerRef.value;
+    if (reader && line <= (reader.getModelLineCount?.() ?? 0)) {
+      return reader.getEditorLineContent(line);
+    }
+    return renderedReaderLines.value[line - 1] ?? "";
+  }
+
+  /** 标注回显须取同一物理行中的正文显示行，跳过章节和段落的附加留白。 */
+  function viewportPhysicalLineToDisplayLine(physicalLine: number): number {
+    const line = Math.max(1, Math.floor(physicalLine));
+    const map = lastDisplayLineToPhysicalLine.value;
+    if (readerEditMode.value || !map?.length) return line;
+    return physicalLineToChapterTitleDisplayLine(line, map, { getDisplayLineContent });
   }
 
   function getPhysicalLineContent(physicalLine: number): string {
@@ -309,6 +329,7 @@ export function useFindBookChapterSession(deps: FindBookChapterSessionDeps) {
       heavy: false,
       resetScroll: opts?.resetScroll ?? true,
     });
+    reader.refreshReaderAnnotationDecorations();
     totalLineCount.value = reader.getModelLineCount?.() ?? formatted.lineCount;
     if (rawTitle) {
       const lineNumber =
@@ -657,7 +678,7 @@ export function useFindBookChapterSession(deps: FindBookChapterSessionDeps) {
       // 缓存命中往往立刻返回：等列表动画结束再写正文，避免与 rAF 平滑滚动抢帧
       if (wantSmooth) await scrollDone;
       deps.markChapterCached(ch.url);
-      readerContentKey.value = `findbook://${d.bookUrl}#${ch.url}`;
+        readerContentKey.value = `findbook://${encodeURIComponent(it.origin || "")}#${encodeURIComponent(d.bookUrl || it.bookUrl)}#${encodeURIComponent(ch.url)}`;
       // IPC 返回缓存/联网原文；文本替换在 renderChapterText 中与「转换」一并套用
       lastChapterTitle.value = displayTitle || ch.title;
       lastChapterBody.value = body;
@@ -746,6 +767,8 @@ export function useFindBookChapterSession(deps: FindBookChapterSessionDeps) {
     resetChapterSessionUi,
     clearReaderEditFlags,
     viewportDisplayLineToPhysicalLine,
+    viewportPhysicalLineToDisplayLine,
     getPhysicalLineContent,
+    getDisplayLineContent,
   };
 }

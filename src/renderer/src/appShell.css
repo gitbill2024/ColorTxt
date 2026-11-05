@@ -160,6 +160,13 @@
   z-index: 100;
 }
 
+/* 保留上次阅读尺寸，同时让书架等页面占满剩余空间；不触发全文缩窄再展开。 */
+.readerPaneWrap--workspaceHidden {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+}
+
 .readerDropOverlay {
   position: absolute;
   inset: 0;

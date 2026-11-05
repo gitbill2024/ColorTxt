@@ -74,6 +74,11 @@ const props = withDefaults(
     activeTab: ReaderSidebarTab;
     /** 非全屏时是否展开右侧面板列；全屏时由 App 固定为 true */
     panelExpanded?: boolean;
+    /** 文件工作区中隐藏阅读活动栏，让文件面板占满页面。 */
+    workspaceOnly?: boolean;
+    workspaceTab?: string;
+    onlineReaderOpen?: boolean;
+    onlineReaderSidebarTab?: ReaderSidebarTab | null;
     chapters: Chapter[];
     files: TxtFileItem[];
     /** 来自 file.meta 的阅读进度映射（路径 key → 百分比） */
@@ -163,6 +168,7 @@ const props = withDefaults(
   }>(),
   {
     panelExpanded: true,
+    workspaceOnly: false,
     inFullscreen: false,
     showFullscreenSidebar: undefined,
     chapterListScrollSmooth: false,
@@ -224,6 +230,10 @@ const wordcloudPaletteId = defineModel<WordcloudPaletteId>("wordcloudPaletteId",
 });
 
 const emit = defineEmits<{
+  toggleOnlineChapters: [];
+  searchOnline: [];
+  addToBookshelf: [paths: string[], category?: string];
+  openWorkspace: [tab: string];
   "update:activeTab": [value: ReaderSidebarTab];
   "update:showChapterCounts": [value: boolean];
   "update:fileCategory": [value: string];
@@ -752,7 +762,28 @@ const settingsTabTitle = computed(() =>
   activityTabTitle("设置", "openSettings"),
 );
 
+/** 高亮跟随当前显示的面板；阅读在线书籍时不沿用其打开来源。 */
+const activeActivityTab = computed(() => {
+  if (props.onlineReaderOpen) return props.onlineReaderSidebarTab ?? null;
+  if (props.workspaceTab && props.workspaceTab !== "reading") return props.workspaceTab;
+  return props.panelExpanded ? props.activeTab : null;
+});
+
 function onPrimaryTabClick(tab: ReaderSidebarTab) {
+  if (props.onlineReaderOpen && tab === 'search') {
+    emit('searchOnline');
+    return;
+  }
+  if (props.onlineReaderOpen && tab !== 'files') {
+    void appAlert('在线书籍的书签、高亮词、笔记、AI 助手和角色卡仍在接入中。本地书籍的既有工具仍可正常使用。');
+    return;
+  }
+  if (props.workspaceTab && props.workspaceTab !== 'reading') {
+    emit('openWorkspace', 'reading');
+    emit('update:activeTab', tab);
+    emit('requestExpandPanel');
+    return;
+  }
   if (props.panelExpanded && props.activeTab === tab) {
     emit("requestCollapsePanel");
     return;
@@ -845,35 +876,42 @@ defineExpose({
     @drop="onSidebarDrop"
   >
     <nav
+      v-if="!workspaceOnly"
       class="activityBar"
       :style="{ width: activityBarWidthPx, flexBasis: activityBarWidthPx }"
       aria-label="侧栏视图切换"
     >
       <div class="activityPrimaryTabs">
-        <button
-          type="button"
-          class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'files' }"
-          :title="filesTabTitle"
-          :aria-label="filesTabTitle"
-          @click="onPrimaryTabClick('files')"
-        >
-          <span class="activityIcon" v-html="icons.ebook"></span>
+        <button type="button" class="activityTabBtn" :class="{ active: activeActivityTab === 'bookshelf' }" title="书架" aria-label="书架" @click="emit('openWorkspace', 'bookshelf')">
+          <span class="activityIcon" v-html="icons.bookshelf" />
         </button>
         <button
           type="button"
           class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'chapters' }"
+          :class="{ active: activeActivityTab === 'chapters' }"
           :title="chaptersTabTitle"
           :aria-label="chaptersTabTitle"
-          @click="onPrimaryTabClick('chapters')"
+          @click="onlineReaderOpen ? emit('toggleOnlineChapters') : onPrimaryTabClick('chapters')"
         >
           <span class="activityIcon" v-html="icons.chapterList"></span>
         </button>
         <button
           type="button"
           class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'search' }"
+          :class="{ active: activeActivityTab === 'files' }"
+          :title="filesTabTitle"
+          :aria-label="filesTabTitle"
+          @click="onPrimaryTabClick('files')"
+        >
+          <span class="activityIcon" v-html="icons.ebook"></span>
+        </button>
+        <button v-for="entry in [{id:'source',label:'找书',icon:icons.bookSource},{id:'discover',label:'发现',icon:icons.explore},{id:'fanqie',label:'番茄',icon:icons.fanqie}]" :key="entry.id" type="button" class="activityTabBtn" :class="{ active: activeActivityTab === entry.id }" :title="entry.label" :aria-label="entry.label" @click="emit('openWorkspace', entry.id)">
+          <span class="activityIcon" v-html="entry.icon" />
+        </button>
+        <button
+          type="button"
+          class="activityTabBtn"
+          :class="{ active: activeActivityTab === 'search' }"
           :title="searchTabTitle"
           :aria-label="searchTabTitle"
           @click="onPrimaryTabClick('search')"
@@ -883,7 +921,7 @@ defineExpose({
         <button
           type="button"
           class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'bookmarks' }"
+          :class="{ active: activeActivityTab === 'bookmarks' }"
           title="书签"
           aria-label="书签"
           @click="onPrimaryTabClick('bookmarks')"
@@ -894,7 +932,7 @@ defineExpose({
           type="button"
           class="activityTabBtn color"
           :class="{
-            active: panelExpanded && activeTab === 'highlights',
+            active: activeActivityTab === 'highlights',
             'activityTabBtn--mutedColor': highlightTabIconMuted,
           }"
           title="高亮词"
@@ -906,7 +944,7 @@ defineExpose({
         <button
           type="button"
           class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'notes' }"
+          :class="{ active: activeActivityTab === 'notes' }"
           title="笔记"
           aria-label="笔记"
           @click="onPrimaryTabClick('notes')"
@@ -917,7 +955,7 @@ defineExpose({
           v-if="aiAssistantTabVisible"
           type="button"
           class="activityTabBtn"
-          :class="{ active: panelExpanded && activeTab === 'aiAssistant' }"
+          :class="{ active: activeActivityTab === 'aiAssistant' }"
           :title="aiAssistantTabTitle"
           :aria-label="aiAssistantTabTitle"
           @click="onPrimaryTabClick('aiAssistant')"
@@ -928,7 +966,7 @@ defineExpose({
           v-if="characterPortraitTabVisible"
           type="button"
           class="activityTabBtn activityTabBtn--character"
-          :class="{ active: panelExpanded && activeTab === 'character' }"
+          :class="{ active: activeActivityTab === 'character' }"
           title="角色卡"
           aria-label="角色卡"
           @click="onPrimaryTabClick('character')"
@@ -1205,6 +1243,7 @@ defineExpose({
         @bind-list-ref="bindChapterListRef"
       />
       <FileListPanel
+        @add-to-bookshelf="(paths, category) => emit('addToBookshelf', paths, category)"
         ref="fileListPanelRef"
         v-show="activeTab === 'files'"
         :show-fullscreen-sidebar="showFullscreenSidebar"
@@ -1635,6 +1674,10 @@ defineExpose({
 .activityPrimaryTabs {
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-width: thin;
 }
 
 .activityBarSpacer {
@@ -1649,6 +1692,7 @@ defineExpose({
 }
 
 .activityTabBtn {
+  flex-shrink: 0;
   box-sizing: border-box;
   display: flex;
   align-items: center;

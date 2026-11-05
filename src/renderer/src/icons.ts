@@ -17,6 +17,7 @@ import findBookIcon from "./assets/findBook.svg?raw";
 import bookSourceIcon from "./assets/book_source.svg?raw";
 import exploreIcon from "./assets/explore.svg?raw";
 import bookshelfIcon from "./assets/bookshelf.svg?raw";
+import fanqieIcon from "./assets/fanqie.svg?raw";
 import filterIcon from "./assets/filter.svg?raw";
 import regExpIcon from "./assets/RegExp.svg?raw";
 import githubIcon from "./assets/GitHub.svg?raw";
@@ -178,6 +179,8 @@ export const icons = {
   explore: exploreIcon,
   /** 书架 */
   bookshelf: bookshelfIcon,
+  /** 番茄小说栏目 */
+  fanqie: fanqieIcon,
   filter: filterIcon,
   regExp: regExpIcon,
   github: githubIcon,

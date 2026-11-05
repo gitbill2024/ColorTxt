@@ -5,8 +5,8 @@
  *
  * 用 chapterUrl 哈希作文件名（而非 index），避免「目录数组下标」与「阅读顺序下标」不一致。
  */
-import { createHash } from "node:crypto";
-import { access, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { access, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { app } from "electron";
 import { BOOK_SOURCE_CHAPTER_CACHE_SUBDIR } from "@shared/bookSource/paths";
@@ -105,11 +105,14 @@ export async function saveChapterCache(
   if (!chapterUrl.trim()) return;
   const dir = bookCacheDir(bookName, bookUrl, cacheDir);
   await mkdir(dir, { recursive: true });
-  await writeFile(
-    chapterCachePath(bookName, bookUrl, chapterUrl, cacheDir),
-    content,
-    "utf8",
-  );
+  const target = chapterCachePath(bookName, bookUrl, chapterUrl, cacheDir);
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, "utf8");
+    await rename(temporary, target);
+  } finally {
+    await rm(temporary, { force: true }).catch(() => {});
+  }
 }
 
 /** 在给定章节 URL 列表中，返回已有正文缓存的子集 */

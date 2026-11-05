@@ -10,6 +10,7 @@ export type TxtFileItem = {
   size: number;
   /** 首次加入侧栏列表的时间（ms）；旧数据由迁移逻辑回填 */
   addedAt?: number;
+  inBookshelf?: boolean;
   /** 侧栏分类名；仅存于文件列表缓存，与 file.meta 无关 */
   category?: string;
 };
@@ -93,6 +94,7 @@ export function mergeTxtFileLists(
       byPath.set(n.path, {
         ...n,
         addedAt: prev.addedAt,
+        inBookshelf: prev.inBookshelf,
         category: incomingCat ?? prev.category,
       });
     } else {

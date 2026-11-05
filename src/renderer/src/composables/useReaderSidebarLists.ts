@@ -21,6 +21,7 @@ const EMPTY_META_PROGRESS = new Map<string, number>();
 export const READER_SIDEBAR_ROW_STRIDE = 41;
 
 export type SidebarFileItem = {
+  inBookshelf?: boolean;
   name: string;
   path: string;
   size: number;

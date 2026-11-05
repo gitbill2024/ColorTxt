@@ -6,6 +6,8 @@ import AppShellMenuTeleport from "../../components/AppShellMenuTeleport.vue";
 import CategoryPickerMenu from "../../components/CategoryPickerMenu.vue";
 import FileCategoryFlyoutList from "../../components/FileCategoryFlyoutList.vue";
 import FindBookshelfListItem from "./FindBookshelfListItem.vue";
+import DefaultBookCover from './DefaultBookCover.vue';
+import type { TxtFileItem } from '../../services/fileListService';
 import { useFindBookBookshelf } from "../composables/useFindBookBookshelf";
 import { useBookshelfCoverUrls } from "../composables/useBookshelfCoverUrls";
 import { useBookshelfLastReadTitles } from "../composables/useBookshelfLastReadTitles";
@@ -35,6 +37,8 @@ import {
 import "./findBookListShared.css";
 
 const props = defineProps<{
+  localFiles?: TxtFileItem[];
+  sourceFilter?: string;
   active: boolean;
   filter?: string;
   categoryFilter?: string;
@@ -43,6 +47,8 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
+  readLocalFile: [path: string];
+  removeLocalFile: [path: string];
   readBook: [item: SearchBookItem];
   openBookInfo: [item: SearchBookItem];
   /** 限定该书源搜索 */
@@ -157,6 +163,7 @@ const filteredBooks = computed(() => {
   const q = props.filter?.trim().toLowerCase() ?? "";
   const cat = props.categoryFilter ?? FILE_CATEGORY_FILTER_ALL;
   return books.value.filter((item) => {
+    if (props.sourceFilter === 'local') return false;
     if (cat === FILE_CATEGORY_FILTER_UNCATEGORIZED) {
       if ((item.category ?? "").trim()) return false;
     } else if (cat !== FILE_CATEGORY_FILTER_ALL) {
@@ -173,9 +180,24 @@ const filteredBooks = computed(() => {
 const displayBooks = computed(() =>
   sortBookshelfBooks(filteredBooks.value, props.sortMode),
 );
+const displayedLocalFiles = computed(() => {
+  if (props.sourceFilter !== 'local') return [];
+  const query = props.filter?.trim().toLowerCase() ?? '';
+  return (props.localFiles ?? []).filter(file => {
+    const category = props.categoryFilter ?? FILE_CATEGORY_FILTER_ALL;
+    if (category === FILE_CATEGORY_FILTER_UNCATEGORIZED && file.category?.trim()) return false;
+    if (![FILE_CATEGORY_FILTER_ALL, FILE_CATEGORY_FILTER_UNCATEGORIZED].includes(category) && file.category !== category) return false;
+    return !query || file.name.toLowerCase().includes(query);
+  });
+});
+
+async function removeLocalFile(file: TxtFileItem) {
+  if (await appConfirm(`将《${file.name}》移出书架？文件和阅读数据仍会保留。`)) emit('removeLocalFile', file.path);
+}
 
 const canDragReorder = computed(
   () =>
+    (!props.sourceFilter || props.sourceFilter === 'find') &&
     props.active &&
     !managing.value &&
     !props.filter?.trim() &&
@@ -298,7 +320,7 @@ useSortableReorder({
 
 const showEmptyShelf = computed(
   () =>
-    !books.value.length &&
+    !(props.sourceFilter === 'local' ? props.localFiles?.length : books.value.length) &&
     !props.filter?.trim() &&
     (props.categoryFilter ?? FILE_CATEGORY_FILTER_ALL) ===
       FILE_CATEGORY_FILTER_ALL,
@@ -306,8 +328,8 @@ const showEmptyShelf = computed(
 
 const showNoFilterMatch = computed(
   () =>
-    books.value.length > 0 &&
-    filteredBooks.value.length === 0 &&
+    (props.sourceFilter === 'local' ? (props.localFiles?.length ?? 0) : books.value.length) > 0 &&
+    (props.sourceFilter === 'local' ? displayedLocalFiles.value.length : filteredBooks.value.length) === 0 &&
     (!!props.filter?.trim() ||
       (props.categoryFilter ?? FILE_CATEGORY_FILTER_ALL) !==
         FILE_CATEGORY_FILTER_ALL),
@@ -625,14 +647,25 @@ defineExpose({ refresh, updateAll, enterManage, exitManage });
       :tabindex="managing ? 0 : -1"
       @keydown="onBookshelfBodyKeydown"
     >
-      <div v-if="showEmptyShelf" class="findBookEmpty">
+      <ul v-if="displayedLocalFiles.length" class="findBookResultsList">
+        <li v-for="file in displayedLocalFiles" :key="file.path" class="localBookItem" @click="emit('readLocalFile', file.path)">
+          <DefaultBookCover class="localBookCover" :title="file.name" author="本地书籍" />
+          <div class="localBookMain">
+            <button type="button" class="link localBookTitle" @click.stop="emit('readLocalFile', file.path)">{{ file.name }}</button>
+            <p>{{ file.category || '未分类' }} · 本地</p>
+            <p class="localBookPath" :title="file.path">{{ file.path }}</p>
+          </div>
+          <button type="button" class="link localBookRemove" @click.stop="removeLocalFile(file)">移出书架</button>
+        </li>
+      </ul>
+      <div v-if="showEmptyShelf && !displayedLocalFiles.length" class="findBookEmpty">
         <p class="findBookEmptyIcon">(•◡•)و</p>
-        <p class="findBookEmptyText">书架还空着，先去搜索书籍或从发现里添加吧</p>
+        <p class="findBookEmptyText">书架还空着，可从文件、找书、发现或番茄加入书籍</p>
       </div>
-      <div v-else-if="showNoFilterMatch" class="findBookEmpty">
+      <div v-else-if="showNoFilterMatch && !displayedLocalFiles.length" class="findBookEmpty">
         <p class="findBookEmptyText">无匹配的书籍</p>
       </div>
-      <ul v-else ref="bookshelfListRef" class="findBookResultsList">
+      <ul v-else-if="sourceFilter !== 'local'" ref="bookshelfListRef" class="findBookResultsList">
         <FindBookshelfListItem
           v-for="(item, index) in displayBooks"
           :key="item.id"
@@ -840,6 +873,51 @@ defineExpose({ refresh, updateAll, enterManage, exitManage });
 </template>
 
 <style scoped>
+.localBookItem {
+  display: flex;
+  gap: 10px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-elevated);
+  color: var(--fg);
+  cursor: pointer;
+}
+.localBookCover {
+  flex: 0 0 76px;
+  width: 76px;
+  height: 102px;
+  --book-cover-height: 102px;
+  border-radius: 4px;
+  box-sizing: border-box;
+}
+.localBookMain {
+  flex: 1;
+  min-width: 0;
+}
+.localBookMain p {
+  margin: 6px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
+.localBookTitle {
+  font-size: 15px;
+  font-weight: 600;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  text-align: left;
+}
+.localBookPath {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.localBookRemove {
+  flex-shrink: 0;
+  align-self: flex-start;
+}
 .findBookshelfPanel {
   flex: 1;
   min-height: 0;

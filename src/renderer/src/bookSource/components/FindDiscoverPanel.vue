@@ -36,6 +36,8 @@ const emit = defineEmits<{
 }>();
 
 const { listSources, reorderSource, getSource, saveSource } = useBookSourceApi();
+let sourcesLoaded = false;
+let sourcesLoading: Promise<void> | null = null;
 
 const sources = ref<BookSourceListItem[]>([]);
 const expandedUrl = ref<string | null>(null);
@@ -196,8 +198,18 @@ watch(
   { immediate: true },
 );
 
-async function refreshSources() {
-  sources.value = await listSources();
+async function refreshSources(force = false) {
+  if (sourcesLoading) return sourcesLoading;
+  if (sourcesLoaded && !force) return;
+  sourcesLoading = (async () => {
+    sources.value = await listSources();
+    sourcesLoaded = true;
+  })();
+  try {
+    await sourcesLoading;
+  } finally {
+    sourcesLoading = null;
+  }
 }
 
 function isKindsErrorKind(kind: ExploreKind): boolean {
@@ -604,7 +616,7 @@ watch(expandedUrl, () => {
   sourceMoreItem.value = null;
 });
 
-defineExpose({ refreshSources });
+defineExpose({ refreshSources: () => refreshSources(true) });
 </script>
 
 <template>

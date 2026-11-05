@@ -7,6 +7,7 @@ import type { FileSortMode } from "../constants/fileCategories";
 import { fileHistoryKey } from "../stores/recentHistoryStore";
 
 export type FileListTreeFileSource = {
+  inBookshelf?: boolean;
   name: string;
   path: string;
   size: number;

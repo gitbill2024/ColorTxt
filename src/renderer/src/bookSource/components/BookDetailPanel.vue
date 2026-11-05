@@ -55,6 +55,8 @@ const CHAPTER_ROW_STRIDE_WITH_TAG = 56;
 
 const props = withDefaults(
   defineProps<{
+    /** 主窗口中以工具侧栏的宽度内嵌展示。 */
+    embedded?: boolean;
     item: SearchBookItem | null;
     downloadDir: string;
     cacheDir: string;
@@ -62,6 +64,7 @@ const props = withDefaults(
     categoryCatalog?: FileCategoryDefinition[];
   }>(),
   {
+    embedded: false,
     categoryCatalog: undefined,
   },
 );
@@ -833,9 +836,10 @@ async function onDownloadOrStop() {
   <AppModal
     ref="modalRef"
     v-model="modelValue"
+    :embedded="embedded"
     title=""
     fullscreen
-    panel-class="bookDetailPanel"
+    :panel-class="embedded ? 'bookDetailPanel bookDetailPanel--sidebar' : 'bookDetailPanel'"
     :mask-closable="false"
     :esc-closable="false"
     :show-close-button="false"
@@ -844,20 +848,21 @@ async function onDownloadOrStop() {
     <template #headerPrefix>
       <IconButton
         :icon-html="icons.back"
-        title="返回"
-        aria-label="返回"
+        title="返回上一级"
+        aria-label="返回上一级"
         @click="onBack"
       />
       <nav class="bookDetailBreadcrumb" aria-label="书籍信息">
-        <span v-if="breadcrumbSourceName" class="bookDetailBreadcrumbSource">{{
+        <span v-if="embedded" class="bookDetailBreadcrumbCurrent">书籍信息</span>
+        <span v-if="!embedded && breadcrumbSourceName" class="bookDetailBreadcrumbSource">{{
           breadcrumbSourceName
         }}</span>
         <span
-          v-if="breadcrumbSourceName"
+          v-if="!embedded && breadcrumbSourceName"
           class="bookDetailBreadcrumbSep"
           aria-hidden="true"
         >/</span>
-        <span class="bookDetailBreadcrumbCurrent">{{ displayName }}</span>
+        <span v-if="!embedded" class="bookDetailBreadcrumbCurrent">{{ displayName }}</span>
       </nav>
       <div v-if="displayItem" class="bookDetailHeaderActions">
         <IconButton
@@ -1250,6 +1255,58 @@ async function onDownloadOrStop() {
   flex: 1;
   min-width: 0;
   align-items: center;
+}
+.appModalPanel.bookDetailPanel--sidebar > .appModalPanelHeader {
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  background: var(--bg);
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailHeaderActions {
+  gap: 4px;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailHero {
+  gap: 10px;
+  padding: 10px;
+  background: var(--bg);
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailCover {
+  width: 76px;
+  height: 102px;
+  --book-cover-height: 102px;
+  box-shadow: none;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailName {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailAuthor {
+  font-size: 12px;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailSection {
+  padding: 10px;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailSectionHeadLeft {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailFooterActions {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailFooterLeft,
+.appModalPanel.bookDetailPanel--sidebar .bookDetailFooterRight {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr));
+  gap: 8px;
+  margin-left: 0;
+}
+.appModalPanel.bookDetailPanel--sidebar .bookDetailFooter .btn {
+  min-width: 0;
+  justify-content: center;
+  font-size: 12px;
+  padding: 6px 8px;
 }
 </style>
 

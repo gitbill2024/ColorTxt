@@ -125,7 +125,7 @@ export function useFileListSelection(
       return;
     }
 
-    if (toggleMod) {
+    if (toggleMod || selectedFilePaths.value.includes(filePath)) {
       const idx = selectedFilePaths.value.indexOf(filePath);
       if (idx >= 0) selectedFilePaths.value.splice(idx, 1);
       else selectedFilePaths.value.push(filePath);
@@ -189,5 +189,14 @@ export function useFileListSelection(
     selectAllVisible,
     invertSelectionVisible,
     selectSinglePathForContextMenu,
+    togglePaths(paths: readonly string[]) {
+      if (paths.length === 0) return;
+      const selected = new Set(selectedFilePaths.value);
+      const remove = paths.every((path) => selected.has(path));
+      selectedFilePaths.value = remove
+        ? selectedFilePaths.value.filter((path) => !paths.includes(path))
+        : [...new Set([...selectedFilePaths.value, ...paths])];
+      lastSelectedFilePath.value = paths[paths.length - 1] ?? null;
+    },
   };
 }

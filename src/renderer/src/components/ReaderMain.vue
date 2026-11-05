@@ -4677,6 +4677,7 @@ onMounted(() => {
     monaco,
     languageId,
     () => chaptersSnapshot,
+    () => model.value,
   );
   providersDisposables.push(chapterSticky.disposable);
   notifyChapterStickyFoldingRanges =

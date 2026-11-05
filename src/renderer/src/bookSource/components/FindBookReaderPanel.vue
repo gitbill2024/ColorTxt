@@ -32,6 +32,8 @@ import {
   resolveTranslationSecretsWritePayload,
 } from "../../constants/translationSettings";
 import type { TranslationSettings } from "@shared/translationTypes";
+import { findFileMetaRecord, type FileMetaRecord, type ReaderAnnotationRecord } from "../../stores/fileMetaStore";
+import { revalidateAnnotations } from "../../utils/readerAnnotations";
 import type { DictionarySettings } from "@shared/dictionaryTypes";
 import {
   countCharsForLine,
@@ -41,7 +43,6 @@ import {
 import { usePomodoroTimer } from "../../composables/usePomodoroTimer";
 import EditBookSourcePanel from "./EditBookSourcePanel.vue";
 import BookSourceLoginPanel from "./BookSourceLoginPanel.vue";
-import AppShellMenuTeleport from "../../components/AppShellMenuTeleport.vue";
 import { icons } from "../../icons";
 import type {
   BookChapter,
@@ -58,7 +59,6 @@ import { useFindBookReaderSettings } from "../composables/useFindBookReaderSetti
 import { useFindBookSettings } from "../composables/useFindBookSettings";
 import { useFindBookReaderShortcuts } from "../composables/useFindBookReaderShortcuts";
 import { useFindBookChapterSession } from "../composables/useFindBookChapterSession";
-import { useAnchoredAppShellMenu } from "../../composables/useAnchoredAppShellMenu";
 import { acceleratorToDisplayText } from "../../services/shortcutUtils";
 import { loadStealthReaderSettings } from "../../utils/stealthReaderSettings";
 import type { StealthPagePayload } from "@shared/stealthReaderIpc";
@@ -115,12 +115,15 @@ import { ipcPlain } from "../ipcPlain";
 
 const props = withDefaults(
   defineProps<{
+    embedded?: boolean;
     item: SearchBookItem;
     detail: Book;
     chapters: BookChapter[];
     initialChapterIndex?: number;
     /** 书架首次打开：目录尚未就绪，阅读区内显示加载中 */
     tocLoading?: boolean;
+    fileMetaRecords?: FileMetaRecord[];
+    highlightWordsByIndexGlobal?: Record<string, string[][]>;
   }>(),
   { tocLoading: false },
 );
@@ -128,6 +131,7 @@ const props = withDefaults(
 const modelValue = defineModel<boolean>({ default: false });
 
 const emit = defineEmits<{
+  readerSidebarChange: [tab: "chapters" | null];
   openSettings: [];
   openColorScheme: [];
   openBookDetail: [];
@@ -138,6 +142,11 @@ const emit = defineEmits<{
   /** 限定该书源搜索 */
   searchSource: [item: { bookSourceUrl: string; bookSourceName: string }];
   openSpeakSettings: [];
+  onlineUpsertReaderAnnotation: [payload: { path: string; annotation: ReaderAnnotationRecord }];
+  onlineRemoveReaderAnnotation: [payload: { path: string; id: string }];
+  onlineSetReaderAnnotations: [payload: { path: string; annotations: ReaderAnnotationRecord[] }];
+  onlineAddHighlightTerm: [payload: { path: string; text: string; colorIndex: number }];
+  askAiWithQuote: [text: string];
 }>();
 
 const readerRef = ref<InstanceType<typeof ReaderMain> | null>(null);
@@ -158,25 +167,6 @@ const refreshingToc = ref(false);
 /** 购买操作进行中 */
 const payingChapter = ref(false);
 
-const topMoreBtnRef = ref<HTMLElement | null>(null);
-const topMoreMenu = useAnchoredAppShellMenu({
-  anchor: topMoreBtnRef,
-  placement: "below-end",
-  widthPx: 180,
-  gap: 6,
-});
-const {
-  open: topMoreOpen,
-  left: topMoreLeft,
-  top: topMoreTop,
-  toggleMenu: toggleTopMoreMenu,
-  closeMenu: closeTopMoreMenu,
-  panelRef: topMorePanelRef,
-} = topMoreMenu;
-
-function bindTopMorePanel(el: HTMLElement | null) {
-  topMorePanelRef.value = el;
-}
 const chapterSortDesc = ref(false);
 const currentDisplayIndex = ref(0);
 const viewportTopLine = ref(1);
@@ -571,6 +561,12 @@ const sidebarShellVisible = computed(() =>
   !chromeAutoHide.value ? showSidebar.value : showFullscreenSidebar.value,
 );
 
+watch(
+  () => modelValue.value && sidebarShellVisible.value,
+  (visible) => emit("readerSidebarChange", visible ? "chapters" : null),
+  { immediate: true },
+);
+
 const chapterNavUiVisible = computed(
   () =>
     chapterNavToolbarEnabled.value &&
@@ -625,7 +621,6 @@ function onLayoutMouseDown(ev: MouseEvent) {
   onFullscreenLayoutMouseDown(ev);
 }
 
-const breadcrumbSourceName = computed(() => props.item.originName?.trim() ?? "");
 /** 顶栏/正文加载遮罩：目录拉取中（不含侧栏「重新获取目录」） */
 const readerBootLoading = computed(() => props.tocLoading);
 
@@ -770,7 +765,6 @@ const {
   ensureReplaceRulesCache,
   applyDisplayReplaceTitle,
   canEnterReaderEditMode,
-  confirmIfReaderEditDiscard,
   onReaderEditDirtyChange,
   onToggleReaderEdit,
   onSaveReaderChapter,
@@ -779,10 +773,11 @@ const {
   isChapterLoading,
   refreshCurrentChapterDisplay,
   resetChapterSessionUi,
-  clearReaderEditFlags,
   contentIndexFor,
   viewportDisplayLineToPhysicalLine,
+  viewportPhysicalLineToDisplayLine,
   getPhysicalLineContent,
+  getDisplayLineContent,
 } = useFindBookChapterSession({
   readerRef,
   readerEditMode,
@@ -849,6 +844,46 @@ async function refreshConvertedChapterTitles() {
   if (gen !== convertedChapterTitlesGen) return;
   convertedChapterTitlesByIndex.value = next;
 }
+
+const readerFileMeta = computed(() => {
+  const path = readerContentKey.value;
+  return path ? findFileMetaRecord(props.fileMetaRecords ?? [], path) : undefined;
+});
+const highlightWordsForOnlineReader = computed(() => {
+  const global = props.highlightWordsByIndexGlobal ?? highlightWordsByIndexGlobal.value ?? {};
+  const book = readerFileMeta.value?.highlightWordsByIndex ?? {};
+  const merged: Record<string, string[][]> = {};
+  for (const color of new Set([...Object.keys(global), ...Object.keys(book)])) {
+    const globalTerms = global[color] ?? [];
+    const bookTerms = book[color] ?? [];
+    const count = Math.max(globalTerms.length, bookTerms.length);
+    merged[color] = Array.from({ length: count }, (_, index) =>
+      [...new Set([...(globalTerms[index] ?? []), ...(bookTerms[index] ?? [])])],
+    );
+  }
+  return merged;
+});
+
+watch(
+  [readerContentKey, lastRenderedReaderText],
+  async ([path, renderedText]) => {
+    if (!path || !renderedText) return;
+    await nextTick();
+    const annotations = readerFileMeta.value?.readerAnnotations ?? [];
+    if (!annotations.length) return;
+    const bodyLines = lastChapterBody.value.split("\n");
+    const physicalLineCount = Math.max(1, bodyLines.length + (lastChapterTitle.value ? 1 : 0));
+    const next = revalidateAnnotations(
+      getPhysicalLineContent,
+      () => physicalLineCount,
+      annotations,
+    );
+    if (next.some((ann, index) => ann.stale !== annotations[index]?.stale)) {
+      emit("onlineSetReaderAnnotations", { path, annotations: next });
+    }
+  },
+  { flush: "post" },
+);
 
 const MAX_CHAPTER_LIST_LAYOUT_RETRIES = 48;
 const FLUSH_CHAPTER_LIST_AFTER_FULLSCREEN_MS = 50;
@@ -1482,17 +1517,7 @@ function onApplyTextConvertDigitEdit(
   void readerRef.value?.applyEditFormatTextConvertDigits?.(mode);
 }
 
-async function onBack() {
-  if (!(await confirmIfReaderEditDiscard())) return;
-  clearReaderEditFlags();
-  voiceRead.exitVoiceRead();
-  timedScroll.stopTimedScroll();
-  cancelChapterLoad();
-  modelValue.value = false;
-}
-
 function onOpenBookDetail() {
-  closeTopMoreMenu();
   emit("openBookDetail");
 }
 
@@ -1511,13 +1536,11 @@ async function copyText(label: string, text: string) {
 }
 
 async function onCopyChapterUrl() {
-  closeTopMoreMenu();
   const ch = displayChapters.value[currentDisplayIndex.value];
   await copyText("正文 URL", ch?.url ?? "");
 }
 
 function onEditBookSource() {
-  closeTopMoreMenu();
   const origin = props.item.origin?.trim();
   if (!origin) {
     appToast("书源不存在", { kind: "warning" });
@@ -1754,7 +1777,6 @@ function onSearchFromEdit(item: {
 }
 
 async function onClearChapterCache() {
-  closeTopMoreMenu();
   const bookUrl = props.detail.bookUrl?.trim() || props.item.bookUrl?.trim();
   const name = props.detail.name?.trim() || props.item.name?.trim() || "";
   const cleared = await confirmClearBookChapterCache({
@@ -1980,8 +2002,8 @@ function applySidebarOpenPolicy() {
     showSidebar.value = findBookSettings.showSidebar.value;
     return;
   }
-  showSidebar.value = findBookSettings.showSidebar.value;
-  if (chapterCount === 1) {
+  showSidebar.value = props.embedded || findBookSettings.showSidebar.value;
+  if (!props.embedded && chapterCount === 1) {
     showSidebar.value = false;
   }
   sidebarOpenPolicyApplied = true;
@@ -2144,6 +2166,9 @@ onBeforeUnmount(() => {
 });
 
 defineExpose({
+  sidebarPanelWidth,
+  toggleChapters: onToggleSidebar,
+  toggleSearch: onToggleFindFromToolbar,
   bringToFront: () => {
     modalRef.value?.bringToFront?.();
   },
@@ -2166,6 +2191,7 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
 <template>
   <AppModal
     ref="modalRef"
+    :embedded="embedded"
     v-model="modelValue"
     title=""
     fullscreen
@@ -2191,123 +2217,6 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
         v-show="!chromeAutoHide || showFullscreenHeader"
         @mouseleave="onFullscreenHeaderMouseLeave"
       >
-        <div v-show="!isFullscreenView" class="findBookReaderTopBar">
-          <IconButton
-            :icon-html="icons.back"
-            title="返回"
-            aria-label="返回"
-            @click="onBack"
-          />
-          <nav class="findBookReaderBreadcrumb" aria-label="阅读">
-            <span v-if="breadcrumbSourceName" class="findBookReaderBreadcrumbSource">{{
-              breadcrumbSourceName
-            }}</span>
-            <span
-              v-if="breadcrumbSourceName"
-              class="findBookReaderBreadcrumbSep"
-              aria-hidden="true"
-            >/</span>
-            <button
-              type="button"
-              class="findBookReaderBreadcrumbCurrent"
-              title="书籍信息"
-              @click="onOpenBookDetail"
-            >
-              {{ detail.name }}
-            </button>
-          </nav>
-          <div class="findBookReaderTopBarActions">
-            <IconButton
-              v-if="showReaderLogBtn"
-              class="findBookReaderLogBtn"
-              :class="{ 'findBookReaderLogBtn--warning': readerLogHasError }"
-              :icon-html="icons.info"
-              title="日志"
-              aria-label="日志"
-              @click="onShowLogs"
-            />
-            <IconButton
-              title="重新获取当前章节（忽略缓存）"
-              aria-label="重新获取当前章节（忽略缓存）"
-              :disabled="
-                refreshingChapter ||
-                readerBootLoading ||
-                chapterContentBusy ||
-                !displayChapters.length
-              "
-              :aria-busy="refreshingChapter || undefined"
-              @click="onRefresh"
-            >
-              <RefreshIcon :spinning="refreshingChapter" />
-            </IconButton>
-            <IconButton
-              v-if="showChapterPayBtn"
-              :icon-html="icons.buy"
-              title="购买"
-              aria-label="购买"
-              :disabled="payingChapter || readerBootLoading || chapterContentBusy"
-              :aria-busy="payingChapter || undefined"
-              @click="onChapterPay"
-            />
-            <IconButton
-              v-if="sourceNeedsLogin"
-              :icon-html="icons.user"
-              title="登录"
-              aria-label="登录"
-              @click="onLogin"
-            />
-            <div ref="topMoreBtnRef" class="findBookReaderTopMoreWrap">
-              <IconButton
-                :icon-html="icons.more"
-                :active="topMoreOpen"
-                :pressed="topMoreOpen"
-                title="更多"
-                aria-label="更多"
-                aria-haspopup="menu"
-                :aria-expanded="topMoreOpen"
-                @click="toggleTopMoreMenu"
-              />
-            </div>
-          </div>
-        </div>
-        <AppShellMenuTeleport
-          v-model:open="topMoreOpen"
-          :left="topMoreLeft"
-          :top="topMoreTop"
-          caret="end"
-          :on-panel-mount="bindTopMorePanel"
-        >
-          <button
-            type="button"
-            class="appShellMenuItem"
-            role="menuitem"
-            :disabled="!displayChapters[currentDisplayIndex]?.url?.trim()"
-            @click="onCopyChapterUrl"
-          >
-            <span class="appShellMenuLabel">复制正文 URL</span>
-          </button>
-          <button
-            type="button"
-            class="appShellMenuItem"
-            role="menuitem"
-            :disabled="!item.origin?.trim()"
-            @click="onEditBookSource"
-          >
-            <span class="appShellMenuLabel">编辑书源</span>
-          </button>
-          <button
-            type="button"
-            class="appShellMenuItem appShellMenuItem--warning"
-            role="menuitem"
-            :disabled="
-              offlineCaching ||
-              !(detail.bookUrl?.trim() || item.bookUrl?.trim())
-            "
-            @click="onClearChapterCache"
-          >
-            <span class="appShellMenuLabel">清除缓存</span>
-          </button>
-        </AppShellMenuTeleport>
         <FindBookReaderHeader
           :in-bookshelf="inBookshelf"
           :current-theme="currentTheme"
@@ -2379,7 +2288,84 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
           @toggle-reading-ruler="toggleReadingRuler"
           @save-reader-chapter="onSaveReaderChapter"
           @enter-stealth-reader="enterStealthMode"
-        />
+        >
+          <template #actions>
+            <IconButton
+              v-if="showReaderLogBtn"
+              class="findBookReaderLogBtn"
+              :class="{ 'findBookReaderLogBtn--warning': readerLogHasError }"
+              :icon-html="icons.info"
+              title="日志"
+              aria-label="日志"
+              @click="onShowLogs"
+            />
+            <IconButton
+              title="重新获取当前章节（忽略缓存）"
+              aria-label="重新获取当前章节（忽略缓存）"
+              :disabled="
+                refreshingChapter ||
+                readerBootLoading ||
+                chapterContentBusy ||
+                !displayChapters.length
+              "
+              :aria-busy="refreshingChapter || undefined"
+              @click="onRefresh"
+            >
+              <RefreshIcon :spinning="refreshingChapter" />
+            </IconButton>
+            <IconButton
+              v-if="showChapterPayBtn"
+              :icon-html="icons.buy"
+              title="购买"
+              aria-label="购买"
+              :disabled="payingChapter || readerBootLoading || chapterContentBusy"
+              :aria-busy="payingChapter || undefined"
+              @click="onChapterPay"
+            />
+            <IconButton
+              v-if="sourceNeedsLogin"
+              :icon-html="icons.user"
+              title="登录"
+              aria-label="登录"
+              @click="onLogin"
+            />
+          </template>
+          <template #more-items="{ closeMenu }">
+            <button type="button" class="appShellMenuItem" role="menuitem" @click="closeMenu(); onOpenBookDetail()">
+              <span class="appShellMenuLabel">书籍信息</span>
+            </button>
+            <button
+              type="button"
+              class="appShellMenuItem"
+              role="menuitem"
+              :disabled="!displayChapters[currentDisplayIndex]?.url?.trim()"
+              @click="closeMenu(); onCopyChapterUrl()"
+            >
+              <span class="appShellMenuLabel">复制正文 URL</span>
+            </button>
+            <button
+              type="button"
+              class="appShellMenuItem"
+              role="menuitem"
+              :disabled="!item.origin?.trim()"
+              @click="closeMenu(); onEditBookSource()"
+            >
+              <span class="appShellMenuLabel">编辑书源</span>
+            </button>
+            <button
+              type="button"
+              class="appShellMenuItem appShellMenuItem--warning"
+              role="menuitem"
+              :disabled="
+                offlineCaching ||
+                !(detail.bookUrl?.trim() || item.bookUrl?.trim())
+              "
+              @click="closeMenu(); onClearChapterCache()"
+            >
+              <span class="appShellMenuLabel">清除缓存</span>
+            </button>
+          </template>
+        </FindBookReaderHeader>
       </div>
       </Transition>
 
@@ -2542,6 +2528,9 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
             :markdown-image-height-px="markdownImageHeightPx"
             :reader-click-mode-alt-held="clickModeAltHeld"
             :selection-toolbar-buttons="selectionToolbarButtons"
+            :reader-file-path="readerContentKey"
+            :reader-annotations="readerFileMeta?.readerAnnotations ?? []"
+            :highlight-words-by-index-book-only="readerFileMeta?.highlightWordsByIndex"
             :dictionary-settings="dictionarySettings"
             :web-search-settings="webSearchSettings"
             :translation-settings="translationSettings"
@@ -2554,16 +2543,18 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
             :reader-palette-color-enabled="readerPaletteColorEnabledForReader"
             :highlight-colors="highlightColorsForReader"
             :lineation-colors="currentTheme === 'vs' ? lineationColorsLight : lineationColorsDark"
-            :highlight-words-by-index="highlightWordsByIndexGlobal"
+            :highlight-words-by-index="highlightWordsForOnlineReader"
             :reader-fullscreen="isFullscreenView"
             :reader-edit-mode="readerEditMode"
-            :show-selection-annotation-tools="false"
+            :show-selection-annotation-tools="true"
             :show-select-chapter-menu-item="false"
-            :ai-features-enabled="false"
+            :ai-features-enabled="aiFeaturesEnabled"
             :reader-edit-show-line-numbers="readerEditShowLineNumbers"
             :reader-edit-minimap="readerEditMinimap"
             :ebook-display-line-to-physical="viewportDisplayLineToPhysicalLine"
+            :ebook-anchor-physical-to-display="viewportPhysicalLineToDisplayLine"
             :get-physical-line-content="getPhysicalLineContent"
+            :get-display-line-content="getDisplayLineContent"
             :monaco-font-family="monacoFontFamily"
             @viewport-top-line-change="readerUi.onViewportTopLineChange"
             @viewport-end-line-change="onFindBookViewportEndLineChange"
@@ -2576,6 +2567,10 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
             @search-with-quote="
               (text) => readerRef?.openFindWithSearchString?.(text)
             "
+            @upsert-reader-annotation="annotation => readerContentKey && emit('onlineUpsertReaderAnnotation', { path: readerContentKey, annotation })"
+            @remove-reader-annotation="id => readerContentKey && emit('onlineRemoveReaderAnnotation', { path: readerContentKey, id })"
+            @add-highlight-term="payload => readerContentKey && emit('onlineAddHighlightTerm', { path: readerContentKey, ...payload })"
+            @ask-ai-with-quote="text => emit('askAiWithQuote', text)"
           />
           <VoiceReadToolbar
             :visible="isVoiceReadActive"
@@ -2862,63 +2857,12 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
 </style>
 
 <style scoped>
-.findBookReaderBreadcrumb {
-  display: flex;
-  align-items: center;
-  flex: 1;
-  min-width: 0;
-  font-size: 14px;
-  line-height: 1.4;
-}
-.findBookReaderBreadcrumbSource {
-  color: var(--muted);
-  max-width: 45%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  flex-shrink: 1;
-}
-.findBookReaderBreadcrumbSep {
-  margin: 0 8px;
-  color: var(--muted);
-  flex-shrink: 0;
-  user-select: none;
-}
-.findBookReaderBreadcrumbCurrent {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: transparent;
-  color: var(--fg);
-  font: inherit;
-  font-weight: 600;
-  text-align: left;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-.findBookReaderBreadcrumbCurrent:hover {
-  color: var(--accent);
-}
 .findBookReaderLogBtn {
   flex-shrink: 0;
 }
 .findBookReaderLogBtn--warning :deep(.icon),
 .findBookReaderLogBtn--warning :deep(svg path) {
   color: var(--warning);
-}
-.findBookReaderTopBarActions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-shrink: 0;
-  margin-left: auto;
-}
-.findBookReaderTopMoreWrap {
-  display: inline-flex;
-  flex-shrink: 0;
 }
 .findBookReaderShell {
   position: relative;
@@ -2930,15 +2874,6 @@ const modalRef = ref<InstanceType<typeof AppModal> | null>(null);
 
 .findBookReaderHeaderWrap {
   flex-shrink: 0;
-}
-.findBookReaderTopBar {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px;
-  border-bottom: 1px solid var(--border);
-  min-width: 0;
-  background: var(--panel);
 }
 .findBookReaderBody {
   flex: 1;

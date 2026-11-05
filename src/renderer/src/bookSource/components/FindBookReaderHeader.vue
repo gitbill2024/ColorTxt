@@ -421,6 +421,7 @@ const stealthShortcutLabel = computed(() =>
           :aria-label="fullscreenTitle"
           @click="emit('toggleFullscreen')"
         />
+        <slot name="actions" />
         <div ref="moreBtnRef" class="findBookReaderMoreWrap">
           <IconButton
             :icon-html="icons.more"
@@ -445,6 +446,8 @@ const stealthShortcutLabel = computed(() =>
       :max-height="moreMenuMaxHeight"
       :on-panel-mount="bindMoreMenuPanel"
     >
+      <slot name="more-items" :close-menu="closeMoreMenu" />
+      <div v-if="$slots['more-items']" class="appShellMenuDivider" role="separator" />
       <div v-if="showToolbarInMoreMenu" class="findBookReaderMorePanel">
         <HeaderFontToolbar
           v-if="compactFontToolbar"

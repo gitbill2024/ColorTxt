@@ -59,6 +59,8 @@ export function useAppWindowBindings(deps: {
   /** 全屏或极简：边缘感应 / 光标隐藏 / 指针记录 */
   chromeAutoHide: Ref<boolean>;
   showSidebar: Ref<boolean>;
+  /** 在线阅读器自行处理 Ctrl+B，避免同时切换后台本地侧栏。 */
+  onlineReaderOpen?: Ref<boolean>;
   sidebarWidth: Ref<number>;
   /** 全屏时非 null，与 sidebarWidth 分离；拖拽只改此值 */
   fullscreenSidebarWidth: Ref<number | null>;
@@ -304,6 +306,7 @@ export function useAppWindowBindings(deps: {
         () => deps.shortcutBindings.value,
         undefined,
         (action, ev) => {
+          if (action === "toggleSidebar" && deps.onlineReaderOpen?.value) return true;
           if (shouldDeferShortcutForReaderSidebar(action, ev)) return true;
           if (
             hasModalOrEscBeforeModalLayer() &&

@@ -95,6 +95,7 @@ const props = withDefaults(
 );
 
 const emit = defineEmits<{
+  addToBookshelf: [paths: string[], category?: string];
   /** 全屏侧栏：文件列表 Teleport 弹层是否打开（供收起侧栏逻辑） */
   "update:fullscreenFileListPopoversOpen": [open: boolean];
   updateFileFilterQuery: [value: string];
@@ -581,6 +582,50 @@ const {
   enterEditFileListMode,
   onRemoveSelectedFileListItems,
 } = selection;
+
+const shelfCategoryPickActive = ref(false);
+
+function openShelfCategoryPicker(paths: string[], ev: MouseEvent) {
+  if (paths.length === 0) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  shelfCategoryPickActive.value = true;
+  menus.openCategoryPickerAt(ev.clientX, ev.clientY, false, paths);
+}
+
+function addContextFileToShelf() {
+  const path = menus.fileContextMenuFilePath;
+  if (!path) return;
+  const { fileContextMenuX: x, fileContextMenuY: y } = menus;
+  menus.closeFileContextMenu();
+  shelfCategoryPickActive.value = true;
+  menus.openCategoryPickerAt(x, y, false, [path]);
+}
+
+function onCategoryPicked(name: string) {
+  const paths = menus.categoryPickTargetPaths.slice();
+  if (shelfCategoryPickActive.value) {
+    shelfCategoryPickActive.value = false;
+    emit("addToBookshelf", paths, name);
+    return;
+  }
+  menus.onCategoryPicked(name);
+}
+
+function closeShelfCategoryPicker() {
+  shelfCategoryPickActive.value = false;
+  menus.closeCategoryPicker();
+}
+
+function onFolderSelectionToggle(dir: string) {
+  const paths = collectFilesUnderDir(props.files, dir).map((file) => file.path);
+  selection.togglePaths(paths);
+}
+
+function isFolderSelected(dir: string): boolean {
+  const paths = collectFilesUnderDir(props.files, dir).map((file) => file.path);
+  return paths.length > 0 && paths.every((path) => selectedFilePaths.value.includes(path));
+}
 
 function onTreeFileClick(path: string, index: number, e: MouseEvent) {
   const item = fileItemFromPath(path);
@@ -1445,6 +1490,16 @@ onBeforeUnmount(() => {
                         aria-hidden="true"
                         v-html="icons.foldChevron"
                       />
+                      <span
+                        v-if="isEditingFileList"
+                        class="checkbox fileItemCheckboxWrap"
+                        role="checkbox"
+                        :aria-checked="isFolderSelected(row.fullDirPath)"
+                        :title="'选择此文件夹中的所有文件'"
+                        @click.stop="onFolderSelectionToggle(row.fullDirPath)"
+                      >
+                        <input type="checkbox" tabindex="-1" aria-hidden="true" :checked="isFolderSelected(row.fullDirPath)" />
+                      </span>
                       <span class="itemName">{{ row.name }}</span>
                       <span class="itemMeta itemMeta--folderStats"
                         >({{ row.fileCount }} 文件，{{
@@ -1517,6 +1572,7 @@ onBeforeUnmount(() => {
                         @blur="commitRenamingFile"
                       />
                       <span v-else class="itemName">{{ row.file.name }}</span>
+                      <span v-if="row.file.inBookshelf" class="itemMeta" title="已加入书架">已入架</span>
                       <span
                         v-if="
                           typeof fileRowProgress(row.file.path) === 'number'
@@ -1537,6 +1593,16 @@ onBeforeUnmount(() => {
                       <span class="itemMeta">{{
                         formatFileSize(row.file.size)
                       }}</span>
+                      <span
+                        v-if="!isEditingFileList && !row.file.inBookshelf"
+                        class="fileItemQuickAction"
+                        role="button"
+                        tabindex="-1"
+                        title="加入书架并选择分类"
+                        aria-label="加入书架并选择分类"
+                        @click="openShelfCategoryPicker([row.file.path], $event)"
+                        v-html="icons.add"
+                      />
                     </span>
                   </button>
                 </template>
@@ -1598,6 +1664,7 @@ onBeforeUnmount(() => {
                     @blur="commitRenamingFile"
                   />
                   <span v-else class="itemName">{{ filesFiltered[index].name }}</span>
+                  <span v-if="filesFiltered[index].inBookshelf" class="itemMeta" title="已加入书架">已入架</span>
                   <span
                     v-if="
                       typeof fileRowProgress(filesFiltered[index].path) ===
@@ -1619,6 +1686,16 @@ onBeforeUnmount(() => {
                   <span class="itemMeta">{{
                     formatFileSize(filesFiltered[index].size)
                   }}</span>
+                  <span
+                    v-if="!isEditingFileList && !filesFiltered[index].inBookshelf"
+                    class="fileItemQuickAction"
+                    role="button"
+                    tabindex="-1"
+                    title="加入书架并选择分类"
+                    aria-label="加入书架并选择分类"
+                    @click="openShelfCategoryPicker([filesFiltered[index].path], $event)"
+                    v-html="icons.add"
+                  />
                 </span>
               </button>
             </template>
@@ -1666,6 +1743,7 @@ onBeforeUnmount(() => {
         {{ isFileCategoryFilterAll ? "清空" : "清空分类" }}
       </button>
       <template v-if="isEditingFileList">
+        <button type="button" class="link sidebarTabFooterAction" :disabled="selectedFilePaths.length === 0" @click="openShelfCategoryPicker(selectedFilePaths.slice(), $event)">加入书架</button>
         <button
           ref="footerCategoryBtnRef"
           type="button"
@@ -1751,6 +1829,7 @@ onBeforeUnmount(() => {
         >
           移除
         </button>
+        <button type="button" class="appShellMenuItem" role="menuitem" :disabled="files.some(file => file.path === menus.fileContextMenuFilePath && file.inBookshelf)" @click="addContextFileToShelf">加入书架</button>
         <button
           v-if="menus.fileContextMenuWithCtrl"
           type="button"
@@ -2029,8 +2108,8 @@ onBeforeUnmount(() => {
       :catalog="fileCategoryCatalog"
       :menu-counts="categoryMenuCounts"
       :min-width="140"
-      @close="menus.closeCategoryPicker"
-      @pick="menus.onCategoryPicked"
+      @close="closeShelfCategoryPicker"
+      @pick="onCategoryPicked"
     />
     <FileCategoryManageModal
       v-model="manageModalOpen"
@@ -2224,6 +2303,36 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
   pointer-events: none;
   cursor: default;
+}
+
+.fileItemCheckboxWrap[role="checkbox"] {
+  pointer-events: auto;
+  cursor: pointer;
+}
+.fileItemCheckboxWrap[role="checkbox"] input {
+  pointer-events: auto;
+  cursor: pointer;
+}
+
+.fileItemQuickAction {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 5px;
+  color: var(--accent);
+  cursor: pointer;
+  opacity: 0.72;
+}
+.fileItemQuickAction:hover {
+  background: var(--hover);
+  opacity: 1;
+}
+.fileItemQuickAction :deep(svg) {
+  width: 16px;
+  height: 16px;
 }
 
 .fileItemCheckboxWrap input {

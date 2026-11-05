@@ -9,6 +9,7 @@ import { execSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { setPackTarget } from "./electron-pack-context.mjs";
+import { verifyCore } from "./fanqie-core.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -35,6 +36,10 @@ function runPrune(cwd, plat, arch) {
 export default async function beforePack(context) {
   const plat = context.electronPlatformName;
   const arch = context.arch === 3 ? "arm64" : "x64";
+  if (plat === "win32") {
+    if (arch !== "x64") throw new Error("内置番茄核心目前只提供 Windows x64 产物");
+    await verifyCore();
+  }
   setPackTarget(plat, arch);
 
   const projectDir = context.packager.info.appDir ?? root;

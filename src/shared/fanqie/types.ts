@@ -1,10 +1,4 @@
-/**
- * 番茄小说（通过本机 fqapp / 什锦铺 后端桥接）的共享常量与类型。
- *
- * ColorTxt 并不实现番茄的设备注册/签名/DRM 解密——这些全部由本机运行的
- * fqapp 电脑版 Rust 后端完成；本模块只通过其回环 HTTP 接口（/api/v1/*）
- * 消费「已解密的纯文本」结果，并映射进 ColorTxt 的书源模型。
- */
+/** 番茄小说共享标识；设备、签名和正文处理由随包提供的 Rust 核心承担。 */
 
 /** 内置番茄书源的标识 URL（用于在书源引擎中识别并走桥接分支） */
 export const FANQIE_SOURCE_URL = "fanqie://novel";
@@ -42,6 +36,8 @@ export function isFanqieBookUrl(bookUrl: string | undefined | null): boolean {
 
 /** fqapp 后端是否可达 / 后端状态 */
 export type FanqieBackendStatus = {
+  state: "idle" | "starting" | "ready" | "failed" | "stopping";
+  coreVersion?: string;
   ok: boolean;
   baseUrl: string;
   /** 后端健康检查 HTTP 状态码（仅 ok 时） */

@@ -113,7 +113,11 @@ function safeJsonParse(value: string | null | undefined) {
 }
 
 export function normalizeFileMetaPathKey(filePath: string) {
-  return filePath.replace(/\\/g, "/").trim().toLowerCase();
+  const normalized = filePath.replace(/\\/g, "/").trim();
+  // 虚拟书源章节地址可能包含大小写敏感的 URL 路径；普通本地 Windows 路径仍不区分大小写。
+  return normalized.startsWith("findbook://")
+    ? normalized
+    : normalized.toLowerCase();
 }
 
 export function fileNameKey(filePath: string) {

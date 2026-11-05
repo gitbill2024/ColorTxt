@@ -18,6 +18,9 @@ const props = withDefaults(
     maxWidth?: string;
     /** 撑满整个窗口（无圆角、无外边距） */
     fullscreen?: boolean;
+    /** 作为主窗口页面内容渲染，不 Teleport、不遮罩，也不占用模态快捷键层。 */
+    embedded?: boolean;
+    embeddedClass?: string;
     /** 与窗口边缘留白（px 或带单位字符串），面板撑满剩余区域 */
     inset?: number | string;
     bodyScroll?: boolean;
@@ -42,6 +45,7 @@ const props = withDefaults(
     showCloseButton: true,
     maxWidth: "520px",
     fullscreen: false,
+    embedded: false,
     bodyScroll: true,
     panelClass: "",
     dangerouslyUseHTMLString: false,
@@ -81,6 +85,8 @@ const insetCss = computed(() => {
 });
 
 const modelValue = defineModel<boolean>({ default: false });
+/** 嵌入式工作区首次打开后保留组件和列表状态，切页只切换显示。 */
+const hasOpened = ref(false);
 
 const titleId = useId();
 const backdropEl = ref<HTMLElement | null>(null);
@@ -129,7 +135,8 @@ function onBackdropKeydown(ev: KeyboardEvent) {
 watch(
   modelValue,
   (open) => {
-    if (open) {
+    if (open) hasOpened.value = true;
+    if (open && !props.embedded) {
       const reg = registerModal({
         close,
         getEscClosable: () => props.escClosable,
@@ -160,23 +167,29 @@ defineExpose({
 </script>
 
 <template>
-  <Teleport to="body">
-    <Transition name="appModal">
+  <Teleport to="body" :disabled="embedded">
+    <Transition name="appModal" :css="!embedded">
       <div
-        v-if="modelValue"
+        v-if="modelValue || (embedded && hasOpened)"
+        v-show="!embedded || modelValue"
         ref="backdropEl"
         class="appModalBackdrop"
         :class="{
           'appModalBackdrop--fullscreen': fullscreen,
           'appModalBackdrop--inset': insetCss,
+          'appModalBackdrop--embedded': embedded,
+          [embeddedClass || '']: embeddedClass,
         }"
         :data-fullscreen-header-float="fullscreenHeaderFloat || undefined"
-        :style="{ zIndex, padding: insetCss }"
+        :style="{
+          zIndex: embedded ? undefined : zIndex,
+          padding: embedded ? 0 : insetCss,
+        }"
         tabindex="-1"
-        role="dialog"
-        aria-modal="true"
+        :role="embedded ? 'region' : 'dialog'"
+        :aria-modal="embedded ? undefined : 'true'"
         :aria-labelledby="hasTitle ? titleId : undefined"
-        :aria-label="hasTitle ? undefined : '对话框'"
+        :aria-label="hasTitle ? undefined : embedded ? '找书工作区' : '对话框'"
         @click.self="onMaskClick"
         @keydown.capture="onBackdropKeydown"
         @drop.stop.prevent
@@ -269,6 +282,21 @@ defineExpose({
   padding: 24px;
   background: rgba(0, 0, 0, 0.45);
   outline: none;
+}
+
+.appModalBackdrop--embedded {
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 0;
+  align-items: stretch;
+  justify-content: stretch;
+  background: var(--bg);
 }
 
 .appModalBackdrop--fullscreen {

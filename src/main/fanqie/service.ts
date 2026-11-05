@@ -1,5 +1,5 @@
 /**
- * 把「本机 fqapp 后端」返回的番茄数据映射进 ColorTxt 书源模型。
+ * 把「内置 Rust 核心」返回的番茄数据映射进 ColorTxt 书源模型。
  *
  * 这些函数是书源引擎（webBook.ts / getChapterContentWithCache.ts）在为
  * 内置番茄源分支时调用的出口，返回类型与 Legado 引擎一致，
@@ -23,6 +23,7 @@ import {
   getFanqieDirectory,
   searchFanqieBooks,
   type FanqieSearchItem,
+  type FanqieSearchResult,
 } from "./backend";
 
 function coverUrlOf(c: string): string {
@@ -57,18 +58,44 @@ function fanqieSearchItemToSearchBook(it: FanqieSearchItem): SearchBookItem {
   };
 }
 
-/** 搜索（page 1 起） */
+// Keep upstream cursors for the existing page-based book-source interface.
+const searches = new Map<string, { at: number; seen: Set<string>; pages: Map<number, Promise<FanqieSearchResult>> }>();
+async function searchPage(key: string, page: number): Promise<FanqieSearchResult> {
+  if (!Number.isInteger(page) || page < 1 || page > 1000) throw new Error("搜索页码无效");
+  let session = searches.get(key);
+  if (!session || Date.now() - session.at > 5 * 60_000) {
+    if (searches.size >= 20) searches.delete(searches.keys().next().value!);
+    session = { at: Date.now(), seen: new Set(), pages: new Map() };
+    searches.set(key, session);
+  }
+  const pages = session.pages;
+  for (let n = 1; n <= page; n++) {
+    if (pages.has(n)) continue;
+    const previous = n > 1 ? await pages.get(n - 1)! : null;
+    if (previous && (!previous.hasMore || previous.nextOffset === null)) return { items: [], hasMore: false, nextOffset: null };
+    const offset = previous?.nextOffset ?? 0;
+    const pending = searchFanqieBooks(key, offset, 20).then(result => {
+      const items = result.items.filter(item => {
+        if (session!.seen.has(item.bookId)) return false;
+        session!.seen.add(item.bookId);
+        return true;
+      });
+      return { ...result, items, hasMore: result.hasMore && result.nextOffset !== null && result.nextOffset > offset };
+    }).catch(error => { pages.delete(n); throw error; });
+    pages.set(n, pending);
+  }
+  return pages.get(page)!;
+}
+
+/** 搜索（page 1 起），沿上游游标翻页。 */
 export async function searchFanqieSource(key: string, page = 1): Promise<SearchBookItem[]> {
-  const offset = (page - 1) * 20;
-  const res = await searchFanqieBooks(key, offset, 20);
+  if (page === 1) searches.delete(key);
+  const res = await searchPage(key, page);
   return res.items.map(fanqieSearchItemToSearchBook);
 }
 
-/** 搜索「是否还有下一页」 */
 export async function fanqieSearchHasMore(key: string, page: number): Promise<boolean> {
-  const offset = (page - 1) * 20;
-  const res = await searchFanqieBooks(key, offset, 20);
-  return res.hasMore || res.items.length > 0;
+  return (await searchPage(key, page)).hasMore;
 }
 
 /** 详情：从搜索带入的信息 + 后端详情补充 */
@@ -92,6 +119,7 @@ export async function getFanqieBookInfo(
     try {
       detail = await getFanqieBookDetail(bookId);
     } catch {
+      if (!name.trim()) throw new Error("番茄书籍详情暂时无法获取，请重试");
       detail = null;
     }
   }
@@ -121,14 +149,12 @@ export async function getFanqieChapterList(bookUrl: string): Promise<BookChapter
   // 后端目录按「第1章 → 最新」正序返回；ColorTxt 书源约定 getChapterList
   // 返回「最新在前」（无 `-` 前缀的章节目录会被引擎反转成正序展示），
   // 因此这里反转成最新在前，否则「下一章 / 上一章」会颠倒。
-  const reversed = [...dir.chapters].reverse();
-  let i = 0;
+  const reversed = dir.chapters.filter((c) => /^\d+$/.test(c.itemId)).reverse();
   return reversed.map((c) => {
-    const idx = i++;
     return {
       title: c.title,
       // 用实际 itemId 作为章节定位（正文解析时据此取回正文）
-      url: c.itemId ? `fanqie://chapter/${encodeURIComponent(c.itemId)}` : `fanqie://chapter/${encodeURIComponent(bookId)}/${idx}`,
+      url: `fanqie://chapter/${encodeURIComponent(c.itemId)}`,
       isVolume: false,
       isVip: c.isVip,
       tag: c.isVip ? "付费" : undefined,
@@ -156,8 +182,7 @@ function parseFanqieChapterItemId(chapterUrl: string): string {
   if (chapterUrl.startsWith(prefix)) {
     const rest = chapterUrl.slice(prefix.length);
     // 形如 <bookId>/<idx> 的兜底形式无法得到 itemId
-    const firstSegment = rest.split("/")[0];
-    return decodeURIComponent(firstSegment);
+    return /^\d+$/.test(rest) ? rest : "";
   }
   return decodeURIComponent(chapterUrl);
 }

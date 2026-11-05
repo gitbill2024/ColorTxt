@@ -1,19 +1,6 @@
-/**
- * 对「本机 fqapp / 什锦铺 后端」回环 HTTP 接口的客户端。
- *
- * fqapp 电脑版的 Rust 后端会把番茄小说的设备注册、请求签名（a_bogus /
- * msToken）与 AES-CBC DRM 解密全部做完，并通过 `/api/v1/*` 读接口对外暴露
- * 给外部阅读器 / 本地工具。此处只做三件事：
- *   1. 探测后端地址（默认 127.0.0.1:18921，可用环境变量覆盖）
- *   2. 调用 search / detail / directory / content 读取接口
- *   3. 把后端「已解密」的结果装配成结构化的中间对象，供 service 层映射进
- *      ColorTxt 书源模型。
- *
- * 后端地址默认读取环境变量 FQAPP_BACKEND_URL；未设置时回退到默认端口。
- */
+/** 内置 Rust 核心的小说读取客户端；数据映射仍由 service.ts 负责。 */
 import type { FanqieBackendStatus } from "@shared/fanqie/types";
-
-const DEFAULT_BACKEND_PORT = 18921;
+import { ensureFanqieRuntime, fanqieRuntimeStatus } from "./runtime";
 
 export class FanqieBackendError extends Error {
   readonly status?: number;
@@ -24,32 +11,12 @@ export class FanqieBackendError extends Error {
   }
 }
 
-function defaultBackendBaseUrl(): string {
-  const fromEnv = process.env.FQAPP_BACKEND_URL?.trim();
-  if (fromEnv) {
-    return fromEnv.replace(/\/+$/, "");
-  }
-  return `http://127.0.0.1:${DEFAULT_BACKEND_PORT}`;
-}
-
-let configuredBaseUrl = defaultBackendBaseUrl();
-
-/** 当前生效的后端基址（可由用户设置覆盖） */
-export function getFanqieBackendBaseUrl(): string {
-  return configuredBaseUrl;
-}
-
-/** 覆盖后端基址；空串回退到默认 */
-export function setFanqieBackendBaseUrl(url: string): void {
-  configuredBaseUrl = url.trim() ? url.trim().replace(/\/+$/, "") : defaultBackendBaseUrl();
-}
-
 async function requestJson(
   path: string,
   query: Record<string, string | number | undefined>,
-  timeoutMs = 15_000,
+  timeoutMs = 60_000,
 ): Promise<unknown> {
-  const base = getFanqieBackendBaseUrl();
+  const base = await ensureFanqieRuntime();
   const url = new URL(path, base);
   for (const [k, v] of Object.entries(query)) {
     if (v === undefined || v === null || v === "") continue;
@@ -64,10 +31,10 @@ async function requestJson(
     });
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e);
-    throw new FanqieBackendError(`无法连接什锦铺后端：${msg}`);
+    throw new FanqieBackendError(`番茄请求失败：${msg}`);
   }
   if (res.status === 404) {
-    throw new FanqieBackendError("后端接口不存在（请确认已安装对应版本的什锦铺）", 404);
+    throw new FanqieBackendError("番茄引擎接口不存在，请检查核心版本", 404);
   }
   if (res.status >= 500) {
     throw new FanqieBackendError(`后端服务异常（HTTP ${res.status}）`, res.status);
@@ -79,42 +46,9 @@ async function requestJson(
   } catch {
     throw new FanqieBackendError("后端返回了非 JSON 响应", res.status);
   }
-  return json;
-}
-
-/** 带 JSON body 的 POST（账号书架采集用）。 */
-async function requestJsonPost(
-  path: string,
-  body: Record<string, unknown>,
-  timeoutMs = 20_000,
-): Promise<unknown> {
-  const base = getFanqieBackendBaseUrl();
-  const url = new URL(path, base);
-  let res: Response;
-  try {
-    res = await fetch(url.toString(), {
-      method: "POST",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: {
-        Accept: "application/json",
-        "Content-Type": "application/json; charset=utf-8",
-      },
-      body: JSON.stringify(body),
-    });
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    throw new FanqieBackendError(`无法连接什锦铺后端：${msg}`);
-  }
-  const text = await res.text();
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    throw new FanqieBackendError("后端返回了非 JSON 响应", res.status);
-  }
   const obj = asObject(json);
-  if (obj && obj.success === false) {
-    throw new FanqieBackendError(str(obj.error) || "后端请求未成功", res.status);
+  if (!res.ok || obj?.success === false || (obj?.code !== undefined && Number(obj.code) !== 0)) {
+    throw new FanqieBackendError(str(obj?.error) || str(obj?.message) || ('番茄请求失败（HTTP ' + res.status + '）'), res.status);
   }
   return json;
 }
@@ -269,22 +203,9 @@ export async function searchFanqieBooks(
       const fb = extractBookItem(cell);
       if (fb) items.push(fb);
     }
-    if (typeof tab.has_more === "boolean") hasMore = hasMore || tab.has_more;
+    hasMore = hasMore || tab.has_more === true || tab.has_more === 1;
     if (tab.next_offset !== undefined) {
       nextOffset = num(tab.next_offset);
-    }
-  }
-  // 兜底：某些 tab 未打 tab_type 时直接全量收集
-  if (items.length === 0) {
-    for (const rawTab of tabs) {
-      const tab = asObject(rawTab);
-      if (!tab) continue;
-      for (const rawCell of asArray(tab.data)) {
-        const cell = asObject(rawCell);
-        if (!cell) continue;
-        const fb = extractBookItem(cell);
-        if (fb) items.push(fb);
-      }
     }
   }
   // 去重
@@ -411,7 +332,7 @@ function mapChapter(raw: unknown, idx: number): FanqieChapter {
 /** 读取已解密的章节正文（/api/v1/chapters/{itemId}/novel） */
 export async function getFanqieChapterContent(itemId: string): Promise<string> {
   const id = encodeURIComponent(itemId);
-  const payload = await requestJson(`/api/v1/chapters/${id}/novel`, {}, 20_000);
+  const payload = await requestJson(`/api/v1/chapters/${id}/novel`, {}, 60_000);
   const data = unwrapData(payload);
   const d = asObject(data ?? payload) ?? {};
   let content = str(d.content);
@@ -434,191 +355,16 @@ export async function getFanqieChapterContent(itemId: string): Promise<string> {
   return content;
 }
 
-/** 后端探活 */
-export async function probeFanqieBackend(
-  timeoutMs = 3_000,
-): Promise<FanqieBackendStatus> {
-  const base = getFanqieBackendBaseUrl();
+/** 只探测已启动核心，不因打开设置而启动进程。 */
+export async function probeFanqieBackend(timeoutMs = 3_000): Promise<FanqieBackendStatus> {
+  const current = fanqieRuntimeStatus();
+  if (current.state !== "ready") return current;
   try {
-    const res = await fetch(`${base.replace(/\/+$/, "")}/health`, {
-      method: "GET",
-      signal: AbortSignal.timeout(timeoutMs),
-      headers: { Accept: "application/json" },
-    });
-    // /health 可能返回 404（部分后端未暴露）；能连通即视为进程在运行
-    return {
-      ok: true,
-      running: true,
-      baseUrl: base,
-      httpStatus: res.status,
-    };
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e);
-    return { ok: false, running: false, baseUrl: base, message: msg };
-  }
-}
-
-// ---------------------------------------------------------------------------
-// 番茄账号书架采集（需要用户粘贴登录 Cookie）
-// ---------------------------------------------------------------------------
-
-/** 书架里的单本书 */
-export type FanqieShelfBook = {
-  bookId: string;
-  name: string;
-  author: string;
-  cover: string;
-  intro: string;
-  kind: string;
-  wordCount: number;
-  lastChapter: string;
-};
-
-/** 阅读进度 */
-export type FanqieShelfProgress = {
-  bookId: string;
-  /** 读到的最新章节 itemId */
-  chapterItemId: string;
-  /** 真实章节序号（1 起） */
-  realChapterOrder: number;
-  readAtMs: number;
-};
-
-/** 从上游 shelf 响应 payload 里递归抽取小说记录（book_type==0） */
-function walkNovelRecords(value: unknown, out: FanqieShelfBook[]): void {
-  if (Array.isArray(value)) {
-    for (const item of value) walkNovelRecords(item, out);
-    return;
-  }
-  const obj = asObject(value);
-  if (!obj) return;
-  const bookType = str(obj.book_type) || str(obj.bookType);
-  const bookId =
-    str(obj.book_id_str) || str(obj.book_id) || str(obj.bookId) || str(obj.id);
-  const name = str(obj.book_name) || str(obj.title) || str(obj.name);
-  // 命中一条小说记录：收集并停止向该节点更深处递归（避免把书内推荐卷进来）
-  // book_type == 0 才是小说（对齐 fqapp 自带导入逻辑），排除听书/漫画等。
-  if (bookId && name && bookType === "0") {
-    out.push({
-      bookId,
-      name,
-      author: str(obj.author) || str(obj.author_name) || "",
-      cover: str(obj.thumb_url) || str(obj.cover) || str(obj.cover_url) || "",
-      intro: str(obj.abstract) || str(obj.intro) || "",
-      kind: str(obj.category) || str(obj.kind) || "",
-      wordCount: num(obj.word_number ?? obj.wordNumber),
-      lastChapter: str(obj.last_chapter_title) || str(obj.last_chapter) || "",
-    });
-    return;
-  }
-  for (const child of Object.values(obj)) {
-    if (child && typeof child === "object") walkNovelRecords(child, out);
-  }
-}
-
-/** 读取 payload 里的上游 JSON，返回其 data（可能带 has_more/next_offset） */
-function payloadData(payloadJson: unknown): Record<string, unknown> | unknown[] | null {
-  const p = asObject(payloadJson);
-  if (!p) return null;
-  const d = p.data;
-  if (d !== undefined && d !== null) return (typeof d === "object" ? d : null) as Record<string, unknown> | unknown[] | null;
-  return p;
-}
-
-/** 采集番茄书架列表（分页）。cookie 为用户番茄登录态。 */
-export async function getFanqieShelfBooks(
-  cookie: string,
-  bookType = 0,
-): Promise<FanqieShelfBook[]> {
-  const out: FanqieShelfBook[] = [];
-  const seen = new Set<string>();
-  let offset = 0;
-  for (let page = 0; page < 20; page++) {
-    const json = await requestJsonPost("/api/v1/account/fanqie/library", {
-      cookie,
-      resource: "shelf_list",
-      book_type: bookType,
-      offset,
-      book_ids: [],
-    });
-    const obj = asObject(json);
-    const payload = obj?.payload ?? json;
-    const data = payloadData(payload);
-    if (data == null) break;
-    const before = out.length;
-    walkNovelRecords(data, out);
-    // 去重
-    const dedup: FanqieShelfBook[] = [];
-    for (const b of out) {
-      if (!seen.has(b.bookId)) {
-        seen.add(b.bookId);
-        dedup.push(b);
-      }
-    }
-    out.length = 0;
-    out.push(...dedup);
-    // 分页判断
-    const dataObj = asObject(data);
-    const hasMore = dataObj ? Boolean(dataObj.has_more ?? dataObj.hasMore) : false;
-    const nextOffset = dataObj
-      ? num(dataObj.next_offset ?? dataObj.nextOffset ?? dataObj.offset)
-      : 0;
-    if (!hasMore) break;
-    if (nextOffset <= offset) break;
-    offset = nextOffset;
-    if (out.length === before && page > 3) break;
-  }
-  return out;
-}
-
-/** 批量读取书籍阅读进度（progress_batch） */
-export async function getFanqieShelfProgress(
-  cookie: string,
-  bookIds: string[],
-  bookType = 0,
-): Promise<FanqieShelfProgress[]> {
-  if (!bookIds.length) return [];
-  const out: FanqieShelfProgress[] = [];
-  const CHUNK = 50;
-  for (let i = 0; i < bookIds.length; i += CHUNK) {
-    const chunk = bookIds.slice(i, i + CHUNK);
-    const json = await requestJsonPost("/api/v1/account/fanqie/library", {
-      cookie,
-      resource: "progress_batch",
-      book_type: bookType,
-      book_ids: chunk,
-    });
-    const obj = asObject(json);
-    const payload = obj?.payload ?? json;
-    const data = payloadData(payload);
-    walkProgressRecords(data, out);
-  }
-  return out;
-}
-
-function walkProgressRecords(value: unknown, out: FanqieShelfProgress[]): void {
-  if (Array.isArray(value)) {
-    for (const item of value) walkProgressRecords(item, out);
-    return;
-  }
-  const obj = asObject(value);
-  if (!obj) return;
-  const bookId =
-    str(obj.book_id_str) || str(obj.book_id) || str(obj.bookId) || str(obj.item_book_id) || "";
-  const chapterItemId =
-    str(obj.item_id) || str(obj.chapter_id) || str(obj.chapterId) || str(obj.itemId) || "";
-  if (bookId && chapterItemId) {
-    const ms = num(obj.read_timestamp_ms);
-    const sec = num(obj.read_timestamp);
-    out.push({
-      bookId,
-      chapterItemId,
-      realChapterOrder: num(obj.real_chapter_order ?? obj.order ?? obj.chapter_order),
-      readAtMs: ms > 0 ? ms : sec > 0 ? sec * 1000 : 0,
-    });
-    return;
-  }
-  for (const child of Object.values(obj)) {
-    if (child && typeof child === "object") walkProgressRecords(child, out);
+    const response = await fetch(current.baseUrl + "/health", { signal: AbortSignal.timeout(timeoutMs) });
+    const data = await response.json();
+    if (!response.ok || data.status !== "ok") throw new Error("番茄引擎健康检查失败");
+    return { ...current, httpStatus: response.status };
+  } catch {
+    return { ...current, ok: false, state: "failed", message: "番茄引擎暂时不可用，请重试" };
   }
 }

@@ -1,4 +1,4 @@
-import { onBeforeUnmount, onMounted, ref, type Ref } from "vue";
+import { onBeforeUnmount, onMounted, ref, watch, type Ref } from "vue";
 import {
   persistKey,
   persistedSettingsChangedEvent,
@@ -45,6 +45,8 @@ function loadMainShortcutBindings():
 
 /** 找书窗口：设置 / 配色 / 主界面 / 新窗口 / 书源管理快捷键在找书面板内始终可用（与主界面同一套绑定） */
 export function useFindBookPanelShortcuts(deps: {
+  /** 集成在主窗口时，仅在找书面板可见期间接管找书快捷键。 */
+  enabled?: Ref<boolean>;
   showBookReader: Ref<boolean>;
   openSettings: (tab?: FindBookSettingsTabId) => void;
   openColorScheme: () => void;
@@ -59,6 +61,7 @@ export function useFindBookPanelShortcuts(deps: {
   );
 
   let unbindShortcuts: (() => void) | null = null;
+  let mounted = false;
 
   /** 把「隐藏/显示阅读器」等系统级全局快捷键同步到主进程（找书独立启动时主窗口不会挂载） */
   async function applyGlobalShortcutFromBindings() {
@@ -161,14 +164,25 @@ export function useFindBookPanelShortcuts(deps: {
     );
   }
 
+  function syncShortcutBinding() {
+    if (!mounted) return;
+    if (deps.enabled && !deps.enabled.value) {
+      unbindShortcuts?.();
+      unbindShortcuts = null;
+      return;
+    }
+    syncShortcutBindingsFromMain();
+    bindShortcuts();
+  }
+
   function onStorageSync(ev: StorageEvent) {
     if (ev.storageArea !== localStorage || ev.key !== persistKey) return;
     syncShortcutBindingsFromMain();
   }
 
   onMounted(() => {
-    syncShortcutBindingsFromMain();
-    bindShortcuts();
+    mounted = true;
+    syncShortcutBinding();
     window.addEventListener("storage", onStorageSync);
     window.addEventListener(
       persistedSettingsChangedEvent,
@@ -176,7 +190,13 @@ export function useFindBookPanelShortcuts(deps: {
     );
   });
 
+  watch(
+    () => deps.enabled?.value ?? true,
+    () => syncShortcutBinding(),
+  );
+
   onBeforeUnmount(() => {
+    mounted = false;
     unbindShortcuts?.();
     unbindShortcuts = null;
     window.removeEventListener("storage", onStorageSync);

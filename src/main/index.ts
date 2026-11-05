@@ -1,4 +1,5 @@
 import { app, BrowserWindow, protocol } from "electron";
+import { stopFanqieRuntime } from "./fanqie/runtime";
 import { registerColortxtLocalProtocol } from "./colortxtLocalProtocol";
 import { registerMainIpcHandlers } from "./ipcHandlers";
 import { setupLaunchTxtHandlers } from "./launchTxtHandlers";
@@ -115,8 +116,16 @@ app.on("before-quit", () => {
   destroyAllBackstageWebViews();
 });
 
-app.on("will-quit", () => {
+let fanqieStoppedForQuit = false;
+app.on("will-quit", (event) => {
   unregisterGlobalShortcuts();
+  if (!fanqieStoppedForQuit) {
+    event.preventDefault();
+    void stopFanqieRuntime().finally(() => {
+      fanqieStoppedForQuit = true;
+      app.quit();
+    });
+  }
 });
 
 app.on("window-all-closed", () => {

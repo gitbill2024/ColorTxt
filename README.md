@@ -37,7 +37,36 @@
 | macOS | [![DMG Apple Silicon](https://img.shields.io/badge/DMG-Apple%20Silicon-black?logo=apple&logoColor=white)](https://github.com/ssnangua/ColorTxt/releases/download/v3.8.14/colortxt-3.8.14-arm64.dmg) [![DMG Intel x64](https://img.shields.io/badge/DMG-Intel%20x64-black?logo=apple&logoColor=white)](https://github.com/ssnangua/ColorTxt/releases/download/v3.8.14/colortxt-3.8.14-x64.dmg) |
 | Linux | [![AppImage arm64](https://img.shields.io/badge/AppImage-arm64-FCBF25?logo=linux&logoColor=white)](https://github.com/ssnangua/ColorTxt/releases/download/v3.8.14/colortxt-3.8.14-arm64.AppImage) [![AppImage x64](https://img.shields.io/badge/AppImage-x64-FCBF25?logo=linux&logoColor=white)](https://github.com/ssnangua/ColorTxt/releases/download/v3.8.14/colortxt-3.8.14-x86_64.AppImage) |
 
+### Windows 番茄小说开发准备
+
+ColorTxt 的番茄搜索和正文使用随包提供的 Rust 核心，普通阅读无需番茄账号或另行启动 fqapp。首次从源码开发时，需要先准备 Windows x64 的预编译核心：
+
+```powershell
+npm run core:prepare -- D:\path\to\verified\win32-x64
+npm run dev
+```
+
+如果同时维护 fqapp 的 Rust 源码，可在安装 Rust/MSVC 后显式编译本地核心：
+
+```powershell
+npm run core:build -- D:\mywork\fqapp
+npm run dev
+```
+
+`npm run dev` 不会编译 Rust。`core:prepare` 会检查产物的架构、协议和 SHA-256；产物由可信构建渠道提供，不会自动下载不确定版本。当前内置核心仅交付 Windows x64。ColorTxt 的书架和章节缓存仍在本应用的数据目录内，旧后端地址配置不会再用于普通阅读。
+
+### Windows 一键生成测试包
+
+双击项目根目录的 **`一键打包.cmd`**。脚本会优先使用 nvm 中已安装的 `.node-version` 对应版本，自动查找已安装的 Python 3，检查番茄核心、安装缺失的依赖、执行类型检查并生成 Windows x64 免安装包；打包后自动执行 `npm ci` 恢复开发依赖和项目补丁。安装或恢复依赖时可能需要联网；原生模块编译需要已安装 Python 3 和 Visual Studio C++ 构建工具。
+
+完成后自动打开 `release` 文件夹，运行 `colortxt-当前版本-Portable.exe` 即可测试；也可直接运行 `release/win-unpacked/彩读.exe`。再次打包前请关闭从该目录运行的彩读，避免文件被占用。失败时窗口会保留，查看末尾错误信息即可定位失败步骤。
+
+Electron 默认使用 npmmirror 镜像及本机缓存，保留文件校验；已有的 `ELECTRON_MIRROR` 环境配置优先。
+
+脚本仅做本地打包，不发布、不修改版本号。可在终端运行 `.\一键打包.cmd --check`，只检查打包环境和依赖状态。
+
 ## 功能特性
+
 
 |  | 功能 | 说明 |
 | :---: | --- | --- |

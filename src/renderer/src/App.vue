@@ -8,7 +8,7 @@ import {
   useTemplateRef,
   watch,
 } from "vue";
-import { nextTick, type ComponentPublicInstance } from "vue";
+import { nextTick, type ComponentPublicInstance, type CSSProperties } from "vue";
 import { getChapterMatchRules, type Chapter } from "./chapter";
 import {
   appReplaceRulesChangedEvent,
@@ -17,6 +17,7 @@ import {
 import { filterEnabledReplaceRules } from "@shared/bookSource/replaceRuleApply";
 import { listReplaceRulesLocal } from "./bookSource/replaceRuleLocalStore";
 import AppHeader, { type RecentFileItem } from "./components/AppHeader.vue";
+
 import VoiceReadToolbar from "./components/VoiceReadToolbar.vue";
 import ReaderChapterNavBar from "./components/ReaderChapterNavBar.vue";
 import ReaderSidebar from "./components/ReaderSidebar.vue";
@@ -29,6 +30,7 @@ import AppLoadingHost from "./components/AppLoadingHost.vue";
 import AppOverlays from "./components/AppOverlays.vue";
 import LoadingDotsBounce from "./components/LoadingDotsBounce.vue";
 import WebDavSyncPanel from "./components/WebDavSyncPanel.vue";
+import FindBookPanel from "./bookSource/components/FindBookPanel.vue";
 import FullscreenSystemClock from "./components/FullscreenSystemClock.vue";
 import PomodoroBreakOverlay from "./components/PomodoroBreakOverlay.vue";
 import type { SettingsApplyPayload } from "./components/SettingsPanel.vue";
@@ -124,9 +126,14 @@ import {
   fileNameKey,
   findFileMetaRecord,
   upsertFileMetaRecord,
+  appendHighlightTermForFile,
+  upsertReaderAnnotationForFile,
+  removeReaderAnnotationForFile,
+  setReaderAnnotationsForFile,
   normalizeFileMetaPathKey,
   type FileMetaRecord,
   type HighlightWordsByIndex,
+  type ReaderAnnotationRecord,
   type ReaderLineationType,
 } from "./stores/fileMetaStore";
 import {
@@ -529,6 +536,25 @@ const initialWindowLoadIntent: InitialWindowLoadIntent =
 const sidebarTab = ref<ReaderSidebarTab>(
   resolveInitialReaderSidebarTab(initialWindowLoadIntent),
 );
+type AppWorkspaceTab =
+  | "reading"
+  | "bookshelf"
+  | "source"
+  | "discover"
+  | "fanqie";
+/** 主窗口的一级导航；默认继续上次阅读，阅读器组件在切页时保持挂载。 */
+const appWorkspaceTab = ref<AppWorkspaceTab>("reading");
+const findBookPanelRef = ref<InstanceType<typeof FindBookPanel> | null>(null);
+const onlineReaderOpen = ref(false);
+const onlineReaderSidebarTab = ref<ReaderSidebarTab | null>(null);
+/** 离开本地阅读时保留窗格尺寸，避免 Monaco 按隐藏后的 5px 宽度重排全文。 */
+const hiddenReaderPaneStyle = ref<CSSProperties>();
+const findBookMainTab = ref<"bookshelf" | "search" | "discover" | "fanqie">(
+  "search",
+);
+const findBookWorkspaceOpen = computed(
+  () => appWorkspaceTab.value !== "reading",
+);
 /** 设置 → AI「启用 AI 阅读助手功能」，控制侧栏「AI 阅读助手」 */
 const aiFeaturesEnabled = ref(true);
 /** AI 开启且文生图开启时显示「角色卡」标签 */
@@ -591,6 +617,7 @@ watch(txt2imgFeatureEnabled, (en) => {
 });
 const CHAPTER_REFRESH_DEBOUNCE_MS = 400;
 const txtFiles = ref<TxtFileItem[]>([]);
+const localBookshelfFiles = computed(() => txtFiles.value.filter(file => file.inBookshelf));
 const fileCategory = ref<string>(FILE_CATEGORY_FILTER_ALL);
 const fileSort = ref<FileSortMode>(DEFAULT_FILE_SORT);
 const fileListViewMode = ref<FileListViewMode>(DEFAULT_FILE_LIST_VIEW_MODE);
@@ -628,10 +655,13 @@ const showReaderEmptyHint = computed(
 );
 /** 非自动隐藏：侧栏壳（含活动栏）始终占位；全屏 / 极简：仅浮动展开时显示整块 */
 const sidebarShellVisible = computed(
-  () => !chromeAutoHide.value || showFullscreenSidebar.value,
+  () =>
+    !chromeAutoHide.value ||
+    showFullscreenSidebar.value,
 );
 /** 自动隐藏时用完整侧栏宽；窗口态收起面板时仅活动栏宽度 */
 const sidebarPaneLayoutWidth = computed(() => {
+  if (findBookWorkspaceOpen.value) return SIDEBAR_ACTIVITY_BAR_WIDTH;
   if (chromeAutoHide.value) return sidebarWidthForLayout.value;
   if (!showSidebar.value) return SIDEBAR_ACTIVITY_BAR_WIDTH;
   return sidebarWidthForLayout.value;
@@ -920,10 +950,12 @@ const {
 
 function onLayoutMouseDown(ev: MouseEvent) {
   dismissFullscreenPanelsOnLayoutPointerDown(ev);
+  if (findBookWorkspaceOpen.value) return;
   onFullscreenLayoutMouseDown(ev);
 }
 
 function onLayoutContextMenu(ev: MouseEvent) {
+  if (findBookWorkspaceOpen.value) return;
   onFullscreenLayoutContextMenu(ev);
 }
 
@@ -2889,7 +2921,81 @@ function openNewWindow() {
 }
 
 function openFindBookWindow() {
-  window.colorTxt.openFindBookWindow();
+  onWorkspaceTabChange("source");
+}
+
+function setLocalBookshelf(paths: string[], added: boolean, category?: string) {
+  const selected = new Set(paths);
+  txtFiles.value = txtFiles.value.map(file => selected.has(file.path) ? { ...file, inBookshelf: added, ...(added && category !== undefined ? { category } : {}) } : file);
+  persistFileListCache({ force: true });
+  appToast(added ? '已加入书架' : '已移出书架');
+}
+
+function onOnlineReaderAnnotationUpsert(payload: { path: string; annotation: ReaderAnnotationRecord }) {
+  fileMetaRecords.value = upsertReaderAnnotationForFile(fileMetaRecords.value, payload.path, payload.annotation);
+  persistFileMeta();
+}
+
+function onOnlineReaderAnnotationRemove(payload: { path: string; id: string }) {
+  fileMetaRecords.value = removeReaderAnnotationForFile(fileMetaRecords.value, payload.path, payload.id);
+  persistFileMeta();
+}
+
+function onOnlineReaderAnnotationsSet(payload: { path: string; annotations: ReaderAnnotationRecord[] }) {
+  fileMetaRecords.value = setReaderAnnotationsForFile(fileMetaRecords.value, payload.path, payload.annotations);
+  persistFileMeta();
+}
+
+function onOnlineAddHighlightTerm(payload: { path: string; text: string; colorIndex: number }) {
+  fileMetaRecords.value = appendHighlightTermForFile(fileMetaRecords.value, payload.path, payload.colorIndex, payload.text);
+  persistFileMeta();
+}
+
+function readLocalBookshelf(path: string) {
+  onWorkspaceTabChange('reading');
+  void openFilePath(path);
+}
+
+function onFindBookMainTabChange(tab: "bookshelf" | "search" | "discover" | "fanqie") {
+  findBookMainTab.value = tab;
+  if (findBookWorkspaceOpen.value) {
+    appWorkspaceTab.value = tab === "search" ? "source" : tab;
+  }
+}
+
+function onWorkspaceTabChange(value: string) {
+  if (
+    value !== "reading" &&
+    value !== "bookshelf" &&
+    value !== "source" &&
+    value !== "discover" &&
+    value !== "fanqie"
+  ) {
+    return;
+  }
+
+  const nextTab = value as AppWorkspaceTab;
+  if (appWorkspaceTab.value === "reading" && nextTab !== "reading") {
+    const pane = readerPaneWrapRef.value;
+    if (pane && pane.clientWidth > 0 && pane.clientHeight > 0) {
+      hiddenReaderPaneStyle.value = {
+        left: `${pane.offsetLeft}px`,
+        top: `${pane.offsetTop}px`,
+        width: `${pane.clientWidth}px`,
+        height: `${pane.clientHeight}px`,
+        maxWidth: "none",
+        marginLeft: "0",
+        marginRight: "0",
+      };
+    }
+  }
+  appWorkspaceTab.value = nextTab;
+  if (nextTab === "bookshelf" || nextTab === "source" || nextTab === "discover" || nextTab === "fanqie") {
+    findBookMainTab.value = nextTab === 'source' ? 'search' : nextTab;
+    findBookPanelRef.value?.showPage(findBookMainTab.value);
+    return;
+  }
+  findBookPanelRef.value?.showPage(findBookMainTab.value);
 }
 
 const canEnterStealth = computed(
@@ -3437,6 +3543,7 @@ function onSearchWithQuote(text: string) {
 
 function openReaderSidebarTab(tab: ReaderSidebarTab) {
   if (tab === "aiAssistant" && !aiFeaturesEnabled.value) return;
+  onWorkspaceTabChange("reading");
   sidebarTab.value = tab;
   showSidebar.value = true;
   if (chromeAutoHide.value) revealFullscreenSidebar();
@@ -3672,6 +3779,7 @@ useAppWindowBindings({
   persistWindowUnloadState,
   persistFileListCache,
   persistSidebarWidth,
+  onlineReaderOpen,
   isFullscreenView,
   chromeAutoHide,
   showSidebar,
@@ -3824,6 +3932,7 @@ useAppShellThemeWatch({
       @mouseleave="onFullscreenHeaderMouseLeave"
     >
       <AppHeader
+        v-show="!findBookWorkspaceOpen || !onlineReaderOpen"
         :in-fullscreen="isFullscreenView"
         :in-minimalist="isMinimalistView"
         :recent-files="recentFilesForMenu"
@@ -3930,7 +4039,7 @@ useAppShellThemeWatch({
       :class="{ readerSurfaceBg: chromeAutoHide }"
       @pointerdown.capture="onLayoutMouseDown"
       @contextmenu="onLayoutContextMenu"
-      @wheel.capture="onLayoutWheel"
+      @wheel.capture="!findBookWorkspaceOpen && onLayoutWheel($event)"
     >
       <Transition name="chromeFloatSidebar" :css="chromeAutoHide">
       <div
@@ -3942,9 +4051,16 @@ useAppShellThemeWatch({
         @mouseleave="onFullscreenSidebarMouseLeave"
       >
         <ReaderSidebar
+          @add-to-bookshelf="(paths, category) => setLocalBookshelf(paths, true, category)"
           ref="readerSidebarRef"
+          :workspace-tab="appWorkspaceTab"
+          :online-reader-open="onlineReaderOpen && findBookWorkspaceOpen"
+          :online-reader-sidebar-tab="onlineReaderSidebarTab"
+          @toggle-online-chapters="findBookPanelRef?.toggleReaderChapters()"
+          @search-online="findBookPanelRef?.toggleReaderSearch()"
+          @open-workspace="onWorkspaceTabChange"
           active-scroll-mode="center"
-          :panel-expanded="chromeAutoHide || showSidebar"
+          :panel-expanded="!findBookWorkspaceOpen && (chromeAutoHide || showSidebar)"
           :activity-icons-on-dark="currentTheme === 'vs-dark'"
           :in-fullscreen="chromeAutoHide"
           :show-fullscreen-sidebar="
@@ -4095,7 +4211,7 @@ useAppShellThemeWatch({
       </div>
       </Transition>
       <div
-        v-show="showSidebar && !chromeAutoHide"
+        v-show="!findBookWorkspaceOpen && showSidebar && !chromeAutoHide"
         class="resizer"
         :class="{ 'resizer--active': resizingSidebar }"
         :style="{ left: `calc(${sidebarWidthForLayout}px - var(--app-sash-size, 4px) / 2)` }"
@@ -4104,8 +4220,11 @@ useAppShellThemeWatch({
       <div
         ref="readerPaneWrapRef"
         class="readerPaneWrap"
+        :class="{ 'readerPaneWrap--workspaceHidden': findBookWorkspaceOpen }"
+        :aria-hidden="findBookWorkspaceOpen || undefined"
+        :inert="findBookWorkspaceOpen || undefined"
         data-drop-zone="reader"
-        :style="fullscreenReaderPaneStyle"
+        :style="[fullscreenReaderPaneStyle, findBookWorkspaceOpen ? hiddenReaderPaneStyle : undefined]"
       >
         <Transition name="readerDropOverlay">
           <div
@@ -4273,6 +4392,28 @@ useAppShellThemeWatch({
           {{ readerHudTipText }}
         </div>
       </div>
+      <FindBookPanel
+        ref="findBookPanelRef"
+        embedded
+        standalone
+        :local-files="localBookshelfFiles"
+        :sidebar-panel-width="sidebarWidthForLayout - SIDEBAR_ACTIVITY_BAR_WIDTH"
+        :file-meta-records="fileMetaRecords"
+        :highlight-words-by-index-global="highlightWordsByIndexGlobal"
+        :visible="findBookWorkspaceOpen"
+        :active-main-tab="findBookMainTab"
+        @reader-open-change="onlineReaderOpen = $event"
+        @reader-sidebar-change="onlineReaderSidebarTab = $event"
+        @update:active-main-tab="onFindBookMainTabChange"
+        @online-upsert-reader-annotation="onOnlineReaderAnnotationUpsert"
+        @online-remove-reader-annotation="onOnlineReaderAnnotationRemove"
+        @online-set-reader-annotations="onOnlineReaderAnnotationsSet"
+        @online-add-highlight-term="onOnlineAddHighlightTerm"
+        @ask-ai-with-quote="onAskAiWithQuote"
+        @read-local-file="readLocalBookshelf"
+        @remove-local-file="setLocalBookshelf([$event], false)"
+        @go-main="onWorkspaceTabChange('reading')"
+      />
     </div>
     <div
       v-if="showFullscreenTip"
@@ -4292,7 +4433,7 @@ useAppShellThemeWatch({
     <div
       :ref="setFullscreenFooterOverlayEl"
       class="appFooterWrap"
-      v-show="!chromeAutoHide || showFullscreenFooter"
+      v-show="!findBookWorkspaceOpen && (!chromeAutoHide || showFullscreenFooter)"
       @mouseleave="onFullscreenFooterMouseLeave"
     >
       <ReaderChapterNavBar
