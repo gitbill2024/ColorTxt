@@ -1010,6 +1010,7 @@ let saveCommandDisposable: monaco.IDisposable | null = null;
 function teardownReaderEditContentListener() {
   readerEditContentDisposable?.dispose();
   readerEditContentDisposable = null;
+  readerEditSavedSnapshot = "";
 }
 
 function emitReaderEditDirtyIfChanged() {
@@ -1961,6 +1962,7 @@ async function applyEmbeddedImageAnchors(
 }
 
 function clear(opts?: ReaderClearOptions) {
+  teardownReaderEditContentListener();
   disposeEbookInternalLinks();
   disposeAnnotationDecorations();
   clearPendingEbookSidecar();

@@ -226,11 +226,18 @@ export function useAppChapterNavigation(deps: {
             },
           );
     } else if (heavy) {
+      const sessionId = deps.stream.getSessionId();
       const lines: string[] = new Array(lineCount);
       const getLine = reader.getEditorLineContent?.bind(reader);
       for (let i = 1; i <= lineCount; i++) {
         if (i > 1 && i % 8_000 === 0) {
           await yieldToUi();
+          // 关书或重新打开同一路径后，不再持有旧行并向新模型读取。
+          if (
+            deps.stream.getSessionId() !== sessionId ||
+            deps.readerRef.value !== reader ||
+            deps.readerEditMode.value
+          ) return;
         }
         lines[i - 1] = getLine?.(i) ?? "";
       }

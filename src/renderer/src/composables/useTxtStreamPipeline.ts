@@ -63,6 +63,7 @@ export function useTxtStreamPipeline(deps: {
   onReaderDisplayReady?: () => void;
 }) {
   const lineSplitter = createPhysicalLineSplitter();
+  let sessionId = 0;
 
   /** Monaco 展示行数（滤空后与物理行数可能不同） */
   let lineCount = 0;
@@ -201,6 +202,7 @@ export function useTxtStreamPipeline(deps: {
   }
 
   function resetStreamInternals() {
+    sessionId++;
     lineCount = 0;
     physicalLineContents = [];
     filteredDisplayToPhysicalLine = [];
@@ -519,6 +521,7 @@ export function useTxtStreamPipeline(deps: {
     calcProgressPercentByViewportDisplay,
     getPhysicalLineCount,
     getLineCount,
+    getSessionId: () => sessionId,
     getDisplayLineToPhysicalLine,
     getPhysicalLineContent,
     getDisplayLineContent,
