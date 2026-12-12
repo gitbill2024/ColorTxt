@@ -114,6 +114,7 @@ import type {
   WebDavListResult,
   WebDavMkdirResult,
   WebDavPutResult,
+  WebDavWriteCondition,
   WebDavTestResult,
   WebDavTransferProgress,
   WebDavAbortResult,
@@ -399,8 +400,10 @@ const api = {
       relativePath: string,
       text: string,
       contentType?: string,
+      condition?: WebDavWriteCondition,
     ) =>
       ipcRenderer.invoke(WEBDAV_IPC.putText, {
+        condition,
         auth,
         relativePath,
         text,
@@ -412,8 +415,10 @@ const api = {
       localPath: string,
       contentType?: string,
       requestId?: string,
+      condition?: WebDavWriteCondition,
     ) =>
       ipcRenderer.invoke(WEBDAV_IPC.putFile, {
+        condition,
         auth,
         relativePath,
         localPath,
@@ -425,8 +430,9 @@ const api = {
         auth,
         relativePath,
       }) as Promise<WebDavMkdirResult>,
-    delete: (auth: WebDavAuthPayload, relativePath: string) =>
+    delete: (auth: WebDavAuthPayload, relativePath: string, condition?: WebDavWriteCondition) =>
       ipcRenderer.invoke(WEBDAV_IPC.delete, {
+        condition,
         auth,
         relativePath,
       }) as Promise<WebDavDeleteResult>,
@@ -488,8 +494,6 @@ const api = {
     ipcRenderer.invoke("file:writeBinaryFile", filePath, base64) as Promise<{
       ok: true;
     }>,
-  emptyDir: (dirPath: string) =>
-    ipcRenderer.invoke("fs:emptyDir", dirPath) as Promise<{ ok: true }>,
   removePath: (targetPath: string) =>
     ipcRenderer.invoke("fs:removePath", targetPath) as Promise<{ ok: true }>,
   mkdir: (dirPath: string) =>

@@ -1,3 +1,4 @@
+import { appConfirm } from "../services/appDialog";
 import type { WebDavAuthPayload, WebDavListEntry } from "@shared/webDavIpc";
 import { READER_BACKGROUND_IMAGE_EXTS } from "@shared/readerBackground";
 import { persistKey } from "../constants/appUi";
@@ -100,7 +101,7 @@ async function listRemoteTextures(
 /** 上传自定义背景图：按文件名 + 大小跳过未变更项（不删远端孤儿，避免 JSON 尚未写入时丢文件） */
 export async function uploadReaderBackgroundFiles(
   auth: WebDavAuthPayload,
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<{ ok: true; byName: Map<string, WebDavListEntry> } | { ok: false; error: string }> {
   const api = window.colorTxt?.webdav;
   if (!api) return { ok: false, error: "WebDAV 接口不可用" };
   const names = uniqueCustomBackgroundFileNames(
@@ -120,26 +121,34 @@ export async function uploadReaderBackgroundFiles(
       remotePath(fileName),
       abs,
       imageContentType(fileName),
+      undefined,
+      remote ? { etag: remote.etag ?? null, lastModified: remote.lastModified } : "absent",
     );
     if (!put.ok) return put;
   }
-  return { ok: true };
+  return listed;
 }
 
 /** JSON 已成功上传后再删远端不再引用的图 */
 export async function pruneRemoteOrphanBackgroundFiles(
   auth: WebDavAuthPayload,
+  before: Map<string, WebDavListEntry>,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const api = window.colorTxt?.webdav;
   if (!api) return { ok: false, error: "WebDAV 接口不可用" };
   const keep = new Set(
     uniqueCustomBackgroundFileNames(readerBackgroundFromLocalStorage()),
   );
-  const listed = await listRemoteTextures(auth);
-  if (!listed.ok) return listed;
-  for (const [name] of listed.byName) {
-    if (keep.has(name)) continue;
-    const d = await api.delete(auth, remotePath(name));
+  const candidates = [...before].filter(([name]) => !keep.has(name));
+  if (!candidates.length || !await appConfirm(
+    "本地未引用以下 " + candidates.length + " 张远端背景图，其他设备可能仍在使用。确认删除吗？取消将保留图片。\n" +
+      candidates.slice(0, 6).map(([name]) => name).join("\n"),
+    "清理远端背景图",
+  )) return { ok: true };
+  for (const [name, entry] of candidates) {
+    const d = await api.delete(auth, remotePath(name), {
+      etag: entry.etag ?? null, lastModified: entry.lastModified,
+    });
     if (!d.ok) return d;
   }
   return { ok: true };

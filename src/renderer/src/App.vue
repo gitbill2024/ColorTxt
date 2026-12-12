@@ -3177,18 +3177,19 @@ async function uploadCurrentReaderBookPackToWebDav() {
     return;
   }
   const requestId = beginWebDavBookPackProgress("upload");
-  const {
-    buildReaderBookPackDefaultName,
-    buildReaderBookPackZip,
-  } = await import("./utils/readerBookPack");
-  let viewportTopPhysicalLine: number | undefined;
-  const top = readerRef.value?.getViewportTopLine?.();
-  if (typeof top === "number" && Number.isFinite(top)) {
-    viewportTopPhysicalLine = readerEditMode.value
-      ? Math.max(1, Math.floor(top))
-      : stream.viewportDisplayLineToPhysicalLine(top);
-  }
+  let tempPath: string | undefined;
   try {
+    const {
+      buildReaderBookPackDefaultName,
+      buildReaderBookPackZip,
+    } = await import("./utils/readerBookPack");
+    let viewportTopPhysicalLine: number | undefined;
+    const top = readerRef.value?.getViewportTopLine?.();
+    if (typeof top === "number" && Number.isFinite(top)) {
+      viewportTopPhysicalLine = readerEditMode.value
+        ? Math.max(1, Math.floor(top))
+        : stream.viewportDisplayLineToPhysicalLine(top);
+    }
     const zipBuffer = await buildReaderBookPackZip({
       physicalContentPath: physicalPath,
       sessionFilePath: sessionPath,
@@ -3203,6 +3204,12 @@ async function uploadCurrentReaderBookPackToWebDav() {
       fileNameKey(sessionPath),
       encrypted,
     );
+    const ensure = await window.colorTxt.webdav.ensureLayout(auth);
+    if (!ensure.ok) throw new Error(ensure.error);
+    const listed = await window.colorTxt.webdav.list(auth, "Books");
+    if (!listed.ok) throw new Error(listed.error);
+    const existing = listed.entries.find(entry => entry.name === name);
+    if (existing && !await appConfirm("远端已有同名书包，确定覆盖 " + name + " 吗？", "上传书包")) return;
     const tempRoot = await window.colorTxt.getPath("temp");
     if (!tempRoot) {
       await appAlert("无法获取临时目录");
@@ -3210,28 +3217,19 @@ async function uploadCurrentReaderBookPackToWebDav() {
     }
     const tempDir = joinFs(tempRoot, "colortxt-webdav-upload");
     await window.colorTxt.mkdir(tempDir);
-    const tempPath = joinFs(tempDir, name);
+    tempPath = joinFs(tempDir, requestId + ".tmp");
     await window.colorTxt.writeBinaryFile(
       tempPath,
       arrayBufferToBase64(zipBuffer),
     );
-    const ensure = await window.colorTxt.webdav.ensureLayout(auth);
-    if (!ensure.ok) {
-      appToast(ensure.error, { kind: "danger" });
-      return;
-    }
     const put = await window.colorTxt.webdav.putFile(
       auth,
       `Books/${name}`,
       tempPath,
       "application/octet-stream",
       requestId,
+      existing ? { etag: existing.etag ?? null, lastModified: existing.lastModified } : "absent",
     );
-    try {
-      await window.colorTxt.removePath(tempPath);
-    } catch {
-      /* ignore */
-    }
     if (!put.ok) {
       appToast(put.error, { kind: "danger" });
       return;
@@ -3240,6 +3238,7 @@ async function uploadCurrentReaderBookPackToWebDav() {
   } catch (e) {
     await appAlert(e instanceof Error ? e.message : String(e));
   } finally {
+    if (tempPath) await window.colorTxt.removePath(tempPath).catch(() => undefined);
     endWebDavBookPackProgress();
   }
 }

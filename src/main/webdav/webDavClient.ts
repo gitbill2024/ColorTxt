@@ -1,9 +1,10 @@
 import { createWriteStream } from "node:fs";
-import { mkdir, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { mkdir, writeFile, rename, lstat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import { Readable } from "node:stream";
-import type { WebDavListEntry } from "@shared/webDavIpc";
+import type { WebDavListEntry, WebDavWriteCondition } from "@shared/webDavIpc";
 
 export type WebDavClientOptions = {
   baseUrl: string;
@@ -104,6 +105,8 @@ function parsePropfindXml(xml: string, requestUrl: string): WebDavListEntry[] {
     const lmMatch = block.match(
       /<(?:[\w-]+:)?getlastmodified[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?getlastmodified>/i,
     );
+    const etag = block.match(/<(?:[\w-]+:)?getetag\b[^>]*>([^<]*)<\//i)?.[1]
+      .trim().replace(/&quot;/g, '"').replace(/&amp;/g, "&") || null;
     const displayMatch = block.match(
       /<(?:[\w-]+:)?displayname[^>]*>([\s\S]*?)<\/(?:[\w-]+:)?displayname>/i,
     );
@@ -123,10 +126,29 @@ function parsePropfindXml(xml: string, requestUrl: string): WebDavListEntry[] {
       name,
       isDirectory: isCollection,
       size,
+      etag,
       lastModified,
     });
   }
   return entries;
+}
+
+function writeHeaders(condition?: WebDavWriteCondition): Record<string, string> {
+  if (condition === undefined) return {};
+  if (condition === "absent") return { "If-None-Match": "*" };
+  const tag = condition?.etag;
+  if (typeof tag === "string" && /^"[^"\r\n]*"$/.test(tag)) return { "If-Match": tag };
+  const date = condition?.lastModified;
+  if (typeof date === "string" && Number.isFinite(Date.parse(date))) {
+    return { "If-Unmodified-Since": new Date(date).toUTCString() };
+  }
+  throw new Error("网盘未提供有效版本信息，已停止覆盖或删除");
+}
+
+function checkConflict(response: Response) {
+  if (response.status !== 412) return;
+  void response.body?.cancel().catch(() => undefined);
+  throw new Error("远端文件已变化，已停止写入，请重新同步（HTTP 412）");
 }
 
 export class WebDavClient {
@@ -222,6 +244,7 @@ export class WebDavClient {
     <d:resourcetype/>
     <d:getcontentlength/>
     <d:getlastmodified/>
+    <d:getetag/>
   </d:prop>
 </d:propfind>`,
     });
@@ -369,6 +392,7 @@ export class WebDavClient {
 
   async getText(fileUrl: string): Promise<{
     text: string;
+    etag: string | null;
     lastModified: string | null;
   }> {
     const res = await this.request(fileUrl, { method: "GET" });
@@ -377,6 +401,7 @@ export class WebDavClient {
     const text = await res.text();
     return {
       text,
+      etag: res.headers.get("etag"),
       lastModified: res.headers.get("last-modified"),
     };
   }
@@ -395,6 +420,15 @@ export class WebDavClient {
       }
     };
     throwIfAborted();
+    const snapshot = () => lstat(destPath).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    const before = await snapshot();
+    if (before && (!before.isFile() || before.nlink > 1)) {
+      throw new Error("下载目标必须是普通文件");
+    }
+    const temp = path.join(path.dirname(destPath), ".download-" + randomUUID() + ".tmp");
     let wrotePartial = false;
     try {
       const res = await this.request(fileUrl, { method: "GET" }, null, signal);
@@ -407,7 +441,7 @@ export class WebDavClient {
       let lastPct = -1;
       const report = (received: number) => {
         if (total <= 0) return;
-        const pct = Math.min(100, Math.round((received / total) * 100));
+        const pct = Math.min(99, Math.round((received / total) * 100));
         if (pct === lastPct) return;
         lastPct = pct;
         onProgress?.(pct);
@@ -418,8 +452,7 @@ export class WebDavClient {
         throwIfAborted();
         const buf = Buffer.from(await res.arrayBuffer());
         throwIfAborted();
-        await writeFile(destPath, buf);
-        onProgress?.(100);
+        await writeFile(temp, buf, { flag: "wx", mode: 0o600 });
       } else {
         const nodeStream = Readable.fromWeb(
           res.body as import("node:stream/web").ReadableStream,
@@ -436,9 +469,17 @@ export class WebDavClient {
             cb(null, chunk);
           },
         });
-        await pipeline(nodeStream, counter, createWriteStream(destPath));
-        onProgress?.(100);
+        await pipeline(nodeStream, counter, createWriteStream(temp, { flags: "wx", mode: 0o600 }));
       }
+      const current = await snapshot();
+      if (before?.ino !== current?.ino || before?.ctimeMs !== current?.ctimeMs ||
+          before?.mtimeMs !== current?.mtimeMs || before?.size !== current?.size) {
+        throw new Error("下载期间本地文件已变化，已停止覆盖");
+      }
+      throwIfAborted();
+      await rename(temp, destPath);
+      wrotePartial = false;
+      onProgress?.(100);
       return {
         filePath: destPath,
         lastModified: res.headers.get("last-modified"),
@@ -446,7 +487,7 @@ export class WebDavClient {
     } catch (e) {
       if (wrotePartial) {
         try {
-          await unlink(destPath);
+          await unlink(temp);
         } catch {
           /* ignore */
         }
@@ -459,14 +500,16 @@ export class WebDavClient {
     fileUrl: string,
     text: string,
     contentType = "application/json; charset=utf-8",
+    condition?: WebDavWriteCondition,
   ): Promise<void> {
     const doPut = () =>
       this.request(fileUrl, {
         method: "PUT",
-        headers: { "Content-Type": contentType },
+        headers: { "Content-Type": contentType, ...writeHeaders(condition) },
         body: text,
       });
     let res = await doPut();
+    checkConflict(res);
     // 父目录缺失时坚果云常回 400（而非 409）；补建后重试
     if (
       res.status === 409 ||
@@ -482,6 +525,7 @@ export class WebDavClient {
           /* PUT 仍会给出明确错误 */
         }
         res = await doPut();
+        checkConflict(res);
       }
     }
     if (!res.ok && res.status !== 201 && res.status !== 204) {
@@ -501,16 +545,18 @@ export class WebDavClient {
     localPath: string,
     contentType = "application/octet-stream",
     onProgress?: (percent: number) => void,
+    condition?: WebDavWriteCondition,
   ): Promise<void> {
     const { createReadStream } = await import("node:fs");
     const { stat } = await import("node:fs/promises");
     const { Transform } = await import("node:stream");
+    const headers = writeHeaders(condition);
     const st = await stat(localPath);
     const total = st.size;
     let lastPct = -1;
     const report = (sent: number) => {
       const pct =
-        total > 0 ? Math.min(100, Math.round((sent / total) * 100)) : 0;
+        total > 0 ? Math.min(99, Math.round((sent / total) * 100)) : 0;
       if (pct === lastPct) return;
       lastPct = pct;
       onProgress?.(pct);
@@ -526,29 +572,35 @@ export class WebDavClient {
         cb(null, chunk);
       },
     });
+    fileStream.on("error", error => counter.destroy(error));
     const piped = fileStream.pipe(counter);
-    const res = await this.request(
-      fileUrl,
-      {
-        method: "PUT",
-        headers: {
-          "Content-Type": contentType,
-          "Content-Length": String(total),
-        },
-        // undici：流式 body 需 duplex
-        duplex: "half",
-        body: Readable.toWeb(piped) as BodyInit,
-      } as RequestInit & { method: string; duplex: "half" },
-      null,
-    );
-    if (!res.ok && res.status !== 201 && res.status !== 204) {
-      throw new Error(`上传失败（HTTP ${res.status}）`);
+    try {
+      const res = await this.request(
+        fileUrl,
+        {
+          method: "PUT",
+          headers: {
+            ...headers,
+            "Content-Type": contentType,
+            "Content-Length": String(total),
+          },
+          duplex: "half",
+          body: Readable.toWeb(piped) as BodyInit,
+        } as RequestInit & { method: string; duplex: "half" },
+        null,
+      );
+      checkConflict(res);
+      if (!res.ok) throw new Error("上传失败（HTTP " + res.status + "）");
+      onProgress?.(100);
+    } finally {
+      fileStream.destroy();
+      counter.destroy();
     }
-    onProgress?.(100);
   }
 
-  async delete(url: string): Promise<void> {
-    const res = await this.request(url, { method: "DELETE" });
+  async delete(url: string, condition?: WebDavWriteCondition): Promise<void> {
+    const res = await this.request(url, { method: "DELETE", headers: writeHeaders(condition) });
+    checkConflict(res);
     if (res.status === 404) return;
     if (!res.ok && res.status !== 204) {
       throw new Error(`删除失败（HTTP ${res.status}）`);

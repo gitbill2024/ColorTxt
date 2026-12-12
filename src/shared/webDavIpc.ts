@@ -30,6 +30,7 @@ export type WebDavListEntry = {
   name: string;
   isDirectory: boolean;
   size: number | null;
+  etag?: string | null;
   lastModified: string | null;
 };
 
@@ -46,8 +47,12 @@ export type WebDavTestResult = WebDavOk | WebDavErr;
 export type WebDavListResult =
   | { ok: true; entries: WebDavListEntry[] }
   | WebDavErr;
+export type WebDavWriteCondition = "absent" | {
+  etag: string | null;
+  lastModified: string | null;
+};
 export type WebDavGetTextResult =
-  | { ok: true; text: string; lastModified: string | null }
+  | { ok: true; text: string; etag: string | null; lastModified: string | null }
   | WebDavErr;
 export type WebDavGetToFileResult =
   | { ok: true; filePath: string; lastModified: string | null }

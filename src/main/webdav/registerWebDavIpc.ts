@@ -6,6 +6,7 @@ import { SECRET_SLOT_WEBDAV_PASSWORD } from "@shared/secretSlots";
 import {
   WEBDAV_IPC,
   type WebDavAuthPayload,
+  type WebDavWriteCondition,
   type WebDavTransferProgress,
 } from "@shared/webDavIpc";
 import { getSecret } from "../secretStorage";
@@ -72,6 +73,24 @@ function errMsg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
 
+/**
+ * 应用根目录下的相对路径不允许出现 `..` 段（含 URL 编码形式）：
+ * joinWebDavUrl 会原样保留 `..`，服务端规范化 `/ColorTxt/../x` 后即可越出应用目录。
+ */
+function hasParentTraversal(rel: string): boolean {
+  const forms = [rel];
+  try {
+    forms.push(decodeURIComponent(rel));
+  } catch {
+    /* 含非法转义，按原样判断 */
+  }
+  return forms.some((form) =>
+    form.split(/[\\/]+/).some((segment) => segment === ".."),
+  );
+}
+
+const TRAVERSAL_ERROR = { ok: false as const, error: "非法的相对路径" };
+
 async function mkdirAppLayout(
   client: WebDavClient,
   appRoot: string,
@@ -120,6 +139,7 @@ export function registerWebDavIpcHandlers(): void {
     if (!auth) return { ok: false as const, error: "WebDAV 未配置" };
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     try {
       const { client, appRoot } = await createClient(auth);
       const dirUrl = rel
@@ -144,14 +164,15 @@ export function registerWebDavIpcHandlers(): void {
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
     if (!rel) return { ok: false as const, error: "缺少路径" };
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     try {
       const { client, appRoot } = await createClient(auth);
       const fileUrl = joinWebDavUrl(
         appRoot.replace(/\/+$/, ""),
         ...rel.split("/"),
       );
-      const { text, lastModified } = await client.getText(fileUrl);
-      return { ok: true as const, text, lastModified };
+      const { text, etag, lastModified } = await client.getText(fileUrl);
+      return { ok: true as const, text, etag, lastModified };
     } catch (e) {
       return { ok: false as const, error: errMsg(e) };
     }
@@ -172,16 +193,19 @@ export function registerWebDavIpcHandlers(): void {
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
     if (!rel) return { ok: false as const, error: "缺少路径" };
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     const baseName =
       typeof o.fileName === "string" && o.fileName.trim()
         ? o.fileName.trim()
         : path.basename(rel);
+    if (!baseName || baseName === "." || baseName === ".." ||
+        /[\\/:\0]/.test(baseName)) return TRAVERSAL_ERROR;
     const requestId =
       typeof o.requestId === "string" && o.requestId.trim()
         ? o.requestId.trim()
         : "";
     const sendProgress = (percent: number) => {
-      if (!requestId) return;
+      if (!requestId || _evt.sender.isDestroyed()) return;
       _evt.sender.send(WEBDAV_IPC.transferProgress, {
         requestId,
         percent,
@@ -249,6 +273,7 @@ export function registerWebDavIpcHandlers(): void {
       auth?: unknown;
       relativePath?: unknown;
       text?: unknown;
+      condition?: WebDavWriteCondition;
       contentType?: unknown;
     };
     const auth = asAuth(o.auth);
@@ -256,6 +281,7 @@ export function registerWebDavIpcHandlers(): void {
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
     if (!rel) return { ok: false as const, error: "缺少路径" };
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     const text = typeof o.text === "string" ? o.text : "";
     const contentType =
       typeof o.contentType === "string" && o.contentType.trim()
@@ -272,7 +298,7 @@ export function registerWebDavIpcHandlers(): void {
         }
       }
       const fileUrl = joinWebDavUrl(appRoot.replace(/\/+$/, ""), ...parts);
-      await client.putText(fileUrl, text, contentType);
+      await client.putText(fileUrl, text, contentType, o.condition);
       return { ok: true as const };
     } catch (e) {
       return { ok: false as const, error: errMsg(e) };
@@ -287,6 +313,7 @@ export function registerWebDavIpcHandlers(): void {
       auth?: unknown;
       relativePath?: unknown;
       localPath?: unknown;
+      condition?: WebDavWriteCondition;
       contentType?: unknown;
       requestId?: unknown;
     };
@@ -299,6 +326,7 @@ export function registerWebDavIpcHandlers(): void {
     if (!rel || !localPath) {
       return { ok: false as const, error: "缺少路径" };
     }
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     const contentType =
       typeof o.contentType === "string" && o.contentType.trim()
         ? o.contentType.trim()
@@ -308,7 +336,7 @@ export function registerWebDavIpcHandlers(): void {
         ? o.requestId.trim()
         : "";
     const sendProgress = (percent: number) => {
-      if (!requestId) return;
+      if (!requestId || _evt.sender.isDestroyed()) return;
       _evt.sender.send(WEBDAV_IPC.transferProgress, {
         requestId,
         percent,
@@ -325,7 +353,7 @@ export function registerWebDavIpcHandlers(): void {
         }
       }
       const fileUrl = joinWebDavUrl(appRoot.replace(/\/+$/, ""), ...parts);
-      await client.putFile(fileUrl, localPath, contentType, sendProgress);
+      await client.putFile(fileUrl, localPath, contentType, sendProgress, o.condition);
       return { ok: true as const };
     } catch (e) {
       return { ok: false as const, error: errMsg(e) };
@@ -341,6 +369,7 @@ export function registerWebDavIpcHandlers(): void {
     if (!auth) return { ok: false as const, error: "WebDAV 未配置" };
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     try {
       const { client, appRoot } = await createClient(auth);
       if (!rel) {
@@ -358,19 +387,20 @@ export function registerWebDavIpcHandlers(): void {
     if (!raw || typeof raw !== "object") {
       return { ok: false as const, error: "无效参数" };
     }
-    const o = raw as { auth?: unknown; relativePath?: unknown };
+    const o = raw as { auth?: unknown; relativePath?: unknown; condition?: WebDavWriteCondition };
     const auth = asAuth(o.auth);
     if (!auth) return { ok: false as const, error: "WebDAV 未配置" };
     const rel =
       typeof o.relativePath === "string" ? o.relativePath.trim() : "";
     if (!rel) return { ok: false as const, error: "缺少路径" };
+    if (hasParentTraversal(rel)) return TRAVERSAL_ERROR;
     try {
       const { client, appRoot } = await createClient(auth);
       const fileUrl = joinWebDavUrl(
         appRoot.replace(/\/+$/, ""),
         ...rel.split("/"),
       );
-      await client.delete(fileUrl);
+      await client.delete(fileUrl, o.condition);
       return { ok: true as const };
     } catch (e) {
       return { ok: false as const, error: errMsg(e) };

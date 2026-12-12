@@ -1,3 +1,4 @@
+import { uploadWebDavJson } from "./webDavJsonSync";
 import type { WebDavAuthPayload } from "@shared/webDavIpc";
 import {
   stripVoiceReadProfileApiKeysForDisk,
@@ -56,15 +57,15 @@ export async function uploadMainConfig(
   } catch {
     rulesBody = "[]";
   }
-  const r1 = await api.putText(auth, "Main/settings.json", settingsBody);
+  const r1 = await uploadWebDavJson(auth, "Main/settings.json", settingsBody);
   if (!r1.ok) return r1;
-  const r2 = await api.putText(
+  const r2 = await uploadWebDavJson(
     auth,
     "Main/replaceRules.json",
     rulesBody.endsWith("\n") ? rulesBody : `${rulesBody}\n`,
   );
   if (!r2.ok) return r2;
-  return pruneRemoteOrphanBackgroundFiles(auth);
+  return pruneRemoteOrphanBackgroundFiles(auth, files.byName);
 }
 
 export async function downloadMainConfig(

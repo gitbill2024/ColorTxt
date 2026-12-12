@@ -1,4 +1,6 @@
-import type { WebDavAuthPayload } from "@shared/webDavIpc";
+import { digest, syncKey, uploadWebDavJson } from "./webDavJsonSync";
+import { appConfirm } from "../services/appDialog";
+import type { WebDavAuthPayload, WebDavWriteCondition } from "@shared/webDavIpc";
 import type { BookSourceRecord } from "@shared/bookSource/types";
 import { parseBookSourceJson } from "@shared/bookSource/types";
 import {
@@ -16,6 +18,7 @@ import {
   uploadReaderBackgroundFiles,
 } from "./webDavReaderBackgroundSync";
 import {
+  isBookshelfBook,
   loadFindBookBookshelf,
   saveFindBookBookshelf,
   type BookshelfBook,
@@ -31,8 +34,6 @@ const FB_SETTINGS = "colortxt.findBook.settings";
 const FB_SORT = "colortxt:findBookBookshelfSort";
 const FB_CAT_FILTER = "colortxt:findBookBookshelfCategory";
 const FB_SEARCH = "colortxt:findBookSearchHistory";
-const SYNC_STATE_KEY = "colortxt:findBookBookshelfWebDavSync";
-
 /** 找书同步用的阅读/编辑/语音/配色相关 ui 字段 */
 const UI_READER_KEYS = [
   "theme",
@@ -90,27 +91,16 @@ const UI_READER_KEYS = [
   "voiceRead",
 ] as const;
 
-type SyncEntry = { hash: string; remoteLastModified?: string | null };
+type SyncEntry = { hash: string; fileName: string };
 type SyncState = Record<string, SyncEntry>;
 
-function loadSyncState(): SyncState {
-  try {
-    const raw = localStorage.getItem(SYNC_STATE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object") return {};
-    return parsed as SyncState;
-  } catch {
-    return {};
-  }
+function loadSyncState(key: string): SyncState {
+  const raw = localStorage.getItem(key);
+  return Object.assign(Object.create(null), raw ? JSON.parse(raw) : {});
 }
 
-function saveSyncState(state: SyncState): void {
-  localStorage.setItem(SYNC_STATE_KEY, JSON.stringify(state));
-}
-
-function stableStringify(value: unknown): string {
-  return JSON.stringify(value);
+function saveSyncState(key: string, state: SyncState): void {
+  localStorage.setItem(key, JSON.stringify(state));
 }
 
 function hashString(s: string): string {
@@ -122,8 +112,8 @@ function hashString(s: string): string {
   return (h >>> 0).toString(16).padStart(8, "0");
 }
 
-function bookContentHash(book: BookshelfBook): string {
-  return hashString(stableStringify(book));
+function bookContentHash(book: BookshelfBook): Promise<string> {
+  return digest(JSON.stringify(book));
 }
 
 /**
@@ -224,11 +214,12 @@ async function putTextLines(
   auth: WebDavAuthPayload,
   path: string,
   body: string,
+  condition?: WebDavWriteCondition,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const api = window.colorTxt?.webdav;
   if (!api) return { ok: false, error: "WebDAV 接口不可用" };
   const text = body.endsWith("\n") ? body : `${body}\n`;
-  return api.putText(auth, path, text);
+  return api.putText(auth, path, text, undefined, condition);
 }
 
 export type FindBookBookshelfSyncStats = {
@@ -257,6 +248,84 @@ export async function uploadFindBookBookshelf(
   const ensure = await api.ensureLayout(auth);
   if (!ensure.ok) return ensure;
 
+  const books = loadFindBookBookshelf(true);
+  const key = await syncKey(auth);
+  const state = loadSyncState(key);
+  const listed = await api.list(auth, SHELF_REMOTE_DIR);
+  if (!listed.ok) return listed;
+  const remote = new Set(listed.entries.filter(e => !e.isDirectory && isShelfBookJson(e.name)).map(e => e.name));
+  const names = new Set(books.map(shelfRemoteFileName));
+  if (names.size !== books.length) return { ok: false, error: "存在重名书架文件，已停止上传" };
+
+  let booksUploaded = 0;
+  let booksSkipped = 0;
+  let booksDeletedRemote = 0;
+  const previous = Object.entries(state);
+  const localSnapshot = JSON.stringify(books);
+  if (!books.length && previous.some(([, entry]) => remote.has(entry.fileName)) &&
+      !await appConfirm("本地书架为空。确定删除远端此前同步过且未修改的书籍吗？", "确认清空已同步书籍")) {
+    return { ok: false, error: "已取消清空远端书架" };
+  }
+  for (const book of books) {
+    const hash = await bookContentHash(book);
+    const fileName = shelfRemoteFileName(book);
+    const path = shelfRemotePath(book);
+    const prev = state[book.id];
+    const known = prev?.fileName === fileName;
+    let condition: WebDavWriteCondition = "absent";
+    if (remote.has(fileName)) {
+      if (known && prev.hash === hash) {
+        booksSkipped++;
+        continue;
+      }
+      const found = await api.getText(auth, path);
+      if (!found.ok) return found;
+      const other: unknown = JSON.parse(found.text);
+      if (!isBookshelfBook(other) || other.id !== book.id) {
+        return { ok: false, error: "远端书架文件与本书不匹配：" + fileName };
+      }
+      const remoteHash = await bookContentHash(other);
+      if (remoteHash === hash) {
+        state[book.id] = { hash, fileName };
+        booksSkipped++;
+        continue;
+      }
+      if ((!known || remoteHash !== prev.hash) &&
+          !await appConfirm("《" + book.name + "》的远端记录与本地不同。用本地记录覆盖远端吗？", "书架同步冲突")) {
+        return { ok: false, error: "已停止上传，未覆盖冲突记录" };
+      }
+      condition = { etag: found.etag, lastModified: found.lastModified };
+    } else if (known && !await appConfirm("《" + book.name + "》已从远端删除。重新上传吗？", "书架同步冲突")) {
+      return { ok: false, error: "已停止上传，未恢复远端已删除记录" };
+    }
+    const result = await putTextLines(auth, path, JSON.stringify(book), condition);
+    if (!result.ok) return result;
+    state[book.id] = { hash, fileName };
+    booksUploaded++;
+  }
+
+  // 只清理本账户曾同步且内容未变的文件，保留其他设备新建或修改的书。
+  for (const [id, prev] of previous) {
+    if (names.has(prev.fileName)) continue;
+    if (remote.has(prev.fileName)) {
+      const path = SHELF_REMOTE_DIR + "/" + prev.fileName;
+      const found = await api.getText(auth, path);
+      if (!found.ok) return found;
+      const other: unknown = JSON.parse(found.text);
+      if (!isBookshelfBook(other) || other.id !== id || await bookContentHash(other) !== prev.hash) {
+        return { ok: false, error: "远端记录已变更，未删除：" + prev.fileName };
+      }
+      if (localSnapshot !== JSON.stringify(loadFindBookBookshelf(true))) {
+        return { ok: false, error: "同步期间本地书架发生变化，已停止删除" };
+      }
+      const result = await api.delete(auth, path, { etag: found.etag, lastModified: found.lastModified });
+      if (!result.ok) return result;
+      booksDeletedRemote++;
+    }
+    if (state[id] === prev) delete state[id];
+  }
+  saveSyncState(key, state);
+
   const metaFiles: [string, string][] = [
     [
       "FindBook/bookshelfCategory.json",
@@ -271,56 +340,9 @@ export async function uploadFindBookBookshelf(
     ],
   ];
   for (const [path, body] of metaFiles) {
-    const r = await putTextLines(auth, path, body);
-    if (!r.ok) return r;
+    const result = await uploadWebDavJson(auth, path, body);
+    if (!result.ok) return result;
   }
-
-  const books = loadFindBookBookshelf();
-  const state = loadSyncState();
-  const localIds = new Set(books.map((b) => b.id));
-  const localFileNames = new Set(books.map((b) => shelfRemoteFileName(b)));
-
-  // 列出 FindBook/bookshelf/ 下已有书文件
-  const remoteFileNames = new Set<string>();
-  const listedBefore = await api.list(auth, SHELF_REMOTE_DIR);
-  if (listedBefore.ok) {
-    for (const ent of listedBefore.entries) {
-      if (ent.isDirectory) continue;
-      if (isShelfBookJson(ent.name)) remoteFileNames.add(ent.name);
-    }
-  }
-
-  let booksUploaded = 0;
-  let booksSkipped = 0;
-  for (const book of books) {
-    const hash = bookContentHash(book);
-    const fileName = shelfRemoteFileName(book);
-    if (remoteFileNames.has(fileName) && state[book.id]?.hash === hash) {
-      booksSkipped += 1;
-      continue;
-    }
-    const r = await putTextLines(auth, shelfRemotePath(book), JSON.stringify(book));
-    if (!r.ok) return r;
-    state[book.id] = { hash };
-    remoteFileNames.add(fileName);
-    booksUploaded += 1;
-  }
-
-  for (const id of Object.keys(state)) {
-    if (!localIds.has(id)) {
-      delete state[id];
-    }
-  }
-
-  let booksDeletedRemote = 0;
-  for (const name of remoteFileNames) {
-    if (localFileNames.has(name)) continue;
-    const d = await api.delete(auth, `${SHELF_REMOTE_DIR}/${name}`);
-    if (!d.ok) return d;
-    booksDeletedRemote += 1;
-  }
-
-  saveSyncState(state);
 
   return {
     ok: true,
@@ -344,18 +366,23 @@ export async function downloadFindBookBookshelf(
   const api = window.colorTxt?.webdav;
   if (!api) return { ok: false, error: "WebDAV 接口不可用" };
 
+  const local = loadFindBookBookshelf(true);
+  const key = await syncKey(auth);
+  const state = loadSyncState(key);
+  const pending = new Map<string, string>();
   const cat = await api.getText(auth, "FindBook/bookshelfCategory.json");
   if (cat.ok) {
+    pending.set(key + ":FindBook/bookshelfCategory.json", await digest(cat.text.trim()));
     try {
       const o = JSON.parse(cat.text) as {
         filter?: string;
         catalog?: string | unknown;
       };
-      if (typeof o.filter === "string") lsSet(FB_CAT_FILTER, o.filter);
+      if (typeof o.filter === "string") pending.set(FB_CAT_FILTER, o.filter);
       if (typeof o.catalog === "string") {
-        lsSet(BOOKSHELF_CATEGORY_CATALOG_KEY, o.catalog);
+        pending.set(BOOKSHELF_CATEGORY_CATALOG_KEY, o.catalog);
       } else if (o.catalog != null) {
-        lsSet(BOOKSHELF_CATEGORY_CATALOG_KEY, JSON.stringify(o.catalog));
+        pending.set(BOOKSHELF_CATEGORY_CATALOG_KEY, JSON.stringify(o.catalog));
       }
     } catch {
       return { ok: false, error: "远端 bookshelfCategory.json 无效" };
@@ -364,73 +391,60 @@ export async function downloadFindBookBookshelf(
 
   const sort = await api.getText(auth, "FindBook/bookshelfSort.json");
   if (sort.ok) {
+    pending.set(key + ":FindBook/bookshelfSort.json", await digest(sort.text.trim()));
     try {
       const parsed: unknown = JSON.parse(sort.text);
       if (typeof parsed === "string" && parsed.trim()) {
-        lsSet(FB_SORT, parsed.trim());
+        pending.set(FB_SORT, parsed.trim());
       } else if (sort.text.trim()) {
-        lsSet(FB_SORT, sort.text.trim().replace(/^"|"$/g, ""));
+        pending.set(FB_SORT, sort.text.trim().replace(/^"|"$/g, ""));
       }
     } catch {
       const t = sort.text.trim().replace(/^"|"$/g, "");
-      if (t) lsSet(FB_SORT, t);
+      if (t) pending.set(FB_SORT, t);
     }
   }
 
-  const local = loadFindBookBookshelf();
-  const byId = new Map(local.map((b) => [b.id, b]));
-  const state = loadSyncState();
+  const byId = new Map(local.map(book => [book.id, book]));
+  const listed = await api.list(auth, SHELF_REMOTE_DIR);
+  if (!listed.ok && !/404|不存在/.test(listed.error)) return listed;
   let booksDownloaded = 0;
   let booksDownloadSkipped = 0;
-
-  async function ingestEntry(
-    ent: { name: string; isDirectory: boolean; lastModified?: string | null },
-  ): Promise<{ ok: true } | { ok: false; error: string }> {
-    if (ent.isDirectory) return { ok: true };
-    if (!isShelfBookJson(ent.name)) return { ok: true };
-
-    const g = await api!.getText(auth, `${SHELF_REMOTE_DIR}/${ent.name}`);
+  const seen = new Set<string>();
+  for (const ent of listed.ok ? listed.entries : []) {
+    if (ent.isDirectory || !isShelfBookJson(ent.name)) continue;
+    const g = await api.getText(auth, SHELF_REMOTE_DIR + "/" + ent.name);
     if (!g.ok) return g;
-    try {
-      const book = JSON.parse(g.text) as BookshelfBook;
-      if (!book || typeof book !== "object" || typeof book.id !== "string") {
-        return { ok: true };
-      }
-      const prev = state[book.id];
-      if (
-        prev &&
-        prev.remoteLastModified &&
-        ent.lastModified &&
-        prev.remoteLastModified === ent.lastModified &&
-        byId.has(book.id)
-      ) {
-        booksDownloadSkipped += 1;
-        return { ok: true };
-      }
-      byId.set(book.id, book);
-      state[book.id] = {
-        hash: bookContentHash(book),
-        remoteLastModified: ent.lastModified ?? g.lastModified,
-      };
-      booksDownloaded += 1;
-      return { ok: true };
-    } catch {
-      return { ok: false, error: `解析书架文件失败：${ent.name}` };
+    const book: unknown = JSON.parse(g.text);
+    if (!isBookshelfBook(book) || seen.has(book.id)) {
+      return { ok: false, error: "远端书架文件无效或重复：" + ent.name };
     }
-  }
-
-  const listedShelf = await api.list(auth, SHELF_REMOTE_DIR);
-  if (listedShelf.ok) {
-    for (const ent of listedShelf.entries) {
-      const r = await ingestEntry(ent);
-      if (!r.ok) return r;
+    seen.add(book.id);
+    const current = byId.get(book.id);
+    const prev = state[book.id];
+    const hash = await bookContentHash(book);
+    if (current) {
+      const localHash = await bookContentHash(current);
+      if (localHash === hash || prev?.hash === hash) {
+        state[book.id] = { hash, fileName: ent.name };
+        booksDownloadSkipped++;
+        continue;
+      }
+      if (localHash !== prev?.hash &&
+          !await appConfirm("《" + book.name + "》有未同步的本地修改。用远端记录覆盖本地吗？", "书架同步冲突")) {
+        return { ok: false, error: "已停止更新，本地书架未更改" };
+      }
     }
-  } else if (!/404|不存在|失败/.test(listedShelf.error)) {
-    return listedShelf;
+    byId.set(book.id, book);
+    state[book.id] = { hash, fileName: ent.name };
+    booksDownloaded++;
   }
-
-  saveFindBookBookshelf([...byId.values()]);
-  saveSyncState(state);
+  if (JSON.stringify(local) !== JSON.stringify(loadFindBookBookshelf(true))) {
+    return { ok: false, error: "同步期间本地书架发生变化，请重试" };
+  }
+  saveFindBookBookshelf([...byId.values()], true);
+  for (const [name, value] of pending) lsSet(name, value);
+  saveSyncState(key, state);
 
   return {
     ok: true,
@@ -462,10 +476,10 @@ export async function uploadFindBookSettings(
     ["FindBook/searchHistory.json", lsGet(FB_SEARCH, "[]")],
   ];
   for (const [path, body] of filesJson) {
-    const r = await putTextLines(auth, path, body);
+    const r = await uploadWebDavJson(auth, path, body);
     if (!r.ok) return r;
   }
-  return pruneRemoteOrphanBackgroundFiles(auth);
+  return pruneRemoteOrphanBackgroundFiles(auth, files.byName);
 }
 
 /** 更新找书设置 */
@@ -556,7 +570,7 @@ export async function uploadFindBookBookSources(
   const ensure = await api.ensureLayout(auth);
   if (!ensure.ok) return ensure;
 
-  const r = await putTextLines(
+  const r = await uploadWebDavJson(
     auth,
     "FindBook/bookSource.json",
     JSON.stringify(sources, null, 2),

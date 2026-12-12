@@ -74,7 +74,7 @@ export function bookshelfBookKey(bookUrl: string, origin: string): string {
   return `${origin.trim()}\0${bookUrl.trim()}`;
 }
 
-function isBookshelfBook(v: unknown): v is BookshelfBook {
+export function isBookshelfBook(v: unknown): v is BookshelfBook {
   if (!v || typeof v !== "object") return false;
   const o = v as Record<string, unknown>;
   return (
@@ -104,31 +104,39 @@ function normalizeBookshelfCategory(book: BookshelfBook): BookshelfBook {
   return { ...book, category };
 }
 
-export function loadFindBookBookshelf(): BookshelfBook[] {
+export function loadFindBookBookshelf(strict = false): BookshelfBook[] {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
+    if (!Array.isArray(parsed)) throw new Error("本地书架格式错误");
     const out: BookshelfBook[] = [];
     const seen = new Set<string>();
     for (const item of parsed) {
-      if (!isBookshelfBook(item)) continue;
+      if (!isBookshelfBook(item)) {
+        if (strict) throw new Error("本地书架条目损坏，已停止同步");
+        continue;
+      }
       const key = bookshelfBookKey(item.bookUrl, item.origin);
-      if (seen.has(key)) continue;
+      if (seen.has(key)) {
+        if (strict) throw new Error("本地书架含重复条目，已停止同步");
+        continue;
+      }
       seen.add(key);
       out.push(normalizeBookshelfCategory(item));
     }
     return out;
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     return [];
   }
 }
 
-export function saveFindBookBookshelf(items: BookshelfBook[]): void {
+export function saveFindBookBookshelf(items: BookshelfBook[], strict = false): void {
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
-  } catch {
+  } catch (error) {
+    if (strict) throw error;
     /* ignore quota */
   }
 }
