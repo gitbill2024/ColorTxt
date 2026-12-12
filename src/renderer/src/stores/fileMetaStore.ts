@@ -483,6 +483,8 @@ export type MergeFileMetaRecordsOptions = {
    * viewportTopPhysicalLine（滚动常原地改进度且不刷新 updatedAt）。
    */
   preferLocalReadingPath?: string | null;
+  /** storage 事件以磁盘条目为准，不恢复已被其他窗口删除的书。 */
+  reloadFromDisk?: boolean;
   /** 同 updatedAt 时偏向哪一侧；写盘用 local，storage 同步用 remote */
   tieBreak?: "local" | "remote";
 };
@@ -512,7 +514,9 @@ export function mergeFileMetaRecords(
     : "";
   const localMap = fileMetaRecordsByPathKey(local);
   const remoteMap = fileMetaRecordsByPathKey(remote);
-  const keys = new Set<string>([...localMap.keys(), ...remoteMap.keys()]);
+  const keys = opts?.reloadFromDisk
+    ? remoteMap.keys()
+    : new Set<string>([...localMap.keys(), ...remoteMap.keys()]);
   const out: FileMetaRecord[] = [];
 
   for (const key of keys) {
@@ -528,7 +532,8 @@ export function mergeFileMetaRecords(
     }
 
     let pick: FileMetaRecord;
-    if (L.updatedAt > R.updatedAt) pick = L;
+    if (opts?.reloadFromDisk) pick = R;
+    else if (L.updatedAt > R.updatedAt) pick = L;
     else if (R.updatedAt > L.updatedAt) pick = R;
     else pick = tieBreak === "remote" ? R : L;
 

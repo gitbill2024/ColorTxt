@@ -5,10 +5,8 @@ import {
   ipcMain,
   nativeTheme,
   shell,
-  type WebContents,
 } from "electron";
-import { createReadStream, watch as fsWatchFile } from "node:fs";
-import type { FSWatcher } from "node:fs";
+import { registerReaderFileIpc } from "./readerFileIpc";
 import {
   mkdir,
   readdir,
@@ -29,7 +27,7 @@ import {
 } from "@shared/systemFontFace";
 import { listRawSystemFontFaces } from "./systemFontFaces";
 import iconv from "iconv-lite";
-import { detectTextFileEncoding } from "./detectTextEncoding";
+import { detectTextFileEncoding, saveEncodedText } from "./detectTextEncoding";
 import { EBOOK_DOT_EXTENSIONS } from "@shared/ebookExtensions";
 import type { ColorTxtShowMessageBoxResult } from "@shared/colorTxtShowMessageBox";
 import { parseShowMessageBoxOptions } from "./messageBoxInvoke";
@@ -251,117 +249,41 @@ export function registerMainIpcHandlers(
     findBookInitialTabByWindowId,
     mainWindowFocusState,
   } = options;
-  const activeStreamBySenderId = new Map<
-    number,
-    ReturnType<typeof createReadStream>
-  >();
-  const streamRequestSeqBySenderId = new Map<number, number>();
+  registerReaderFileIpc(detectEncoding);
 
-  type CurrentFileWatchEntry = {
-    watcher: FSWatcher;
-    lastMtimeMs: number;
-    debounceTimer: ReturnType<typeof setTimeout> | null;
-  };
-  const currentFileWatchBySenderId = new Map<number, CurrentFileWatchEntry>();
-  const currentFileWatchDestroyHooked = new WeakSet<WebContents>();
+  /** 这几个协议直接交给系统；其余协议（可拉起任意本地程序）先弹系统确认框 */
+  const OPEN_EXTERNAL_DIRECT_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
-  function stopCurrentFileWatch(senderId: number) {
-    const entry = currentFileWatchBySenderId.get(senderId);
-    if (!entry) return;
-    if (entry.debounceTimer != null) {
-      clearTimeout(entry.debounceTimer);
-      entry.debounceTimer = null;
-    }
+  ipcMain.handle("shell:openExternal", async (evt, urlRaw: unknown) => {
+    const url = typeof urlRaw === "string" ? urlRaw.trim() : "";
+    let protocol = "";
     try {
-      entry.watcher.close();
+      protocol = new URL(url).protocol.toLowerCase();
     } catch {
-      // ignore
+      protocol = "";
     }
-    currentFileWatchBySenderId.delete(senderId);
-  }
-
-  ipcMain.removeHandler("file:watchCurrent");
-  ipcMain.handle("file:watchCurrent", async (evt, rawPath: unknown) => {
-    const sender = evt.sender;
-    const senderId = sender.id;
-    stopCurrentFileWatch(senderId);
-
-    if (rawPath === null || rawPath === undefined) {
-      return;
+    if (!protocol) {
+      throw new Error(`openExternal: 无法识别的链接「${url.slice(0, 200)}」`);
     }
-    if (typeof rawPath !== "string") {
-      return;
+    if (!OPEN_EXTERNAL_DIRECT_PROTOCOLS.has(protocol)) {
+      // 链接可能来自正文 / 电子书 / AI 输出，自定义协议一次点击即可启动本地程序，须用户确认
+      const win = BrowserWindow.fromWebContents(evt.sender);
+      const options = {
+        type: "warning" as const,
+        buttons: ["打开", "取消"],
+        defaultId: 0,
+        cancelId: 1,
+        noLink: true,
+        title: "打开外部应用",
+        message: `此链接使用「${protocol}」协议，会交给系统里的其他程序打开。`,
+        detail: url.length > 300 ? `${url.slice(0, 300)}…` : url,
+      };
+      const { response } =
+        win && !win.isDestroyed()
+          ? await dialog.showMessageBox(win, options)
+          : await dialog.showMessageBox(options);
+      if (response !== 0) return;
     }
-    const trimmed = rawPath.trim();
-    if (!trimmed) {
-      return;
-    }
-
-    let st;
-    try {
-      st = await stat(trimmed);
-    } catch {
-      return;
-    }
-    if (!st.isFile()) {
-      return;
-    }
-
-    const entry: CurrentFileWatchEntry = {
-      watcher: null as unknown as FSWatcher,
-      lastMtimeMs: st.mtimeMs,
-      debounceTimer: null,
-    };
-
-    const flushChange = async () => {
-      entry.debounceTimer = null;
-      if (sender.isDestroyed()) {
-        stopCurrentFileWatch(senderId);
-        return;
-      }
-      try {
-        const st2 = await stat(trimmed);
-        if (!st2.isFile()) return;
-        if (st2.mtimeMs <= entry.lastMtimeMs + 0.5) return;
-        entry.lastMtimeMs = st2.mtimeMs;
-        if (sender.isDestroyed()) {
-          stopCurrentFileWatch(senderId);
-          return;
-        }
-        sender.send("file:disk-changed", {
-          path: trimmed,
-          mtimeMs: st2.mtimeMs,
-        });
-      } catch {
-        // ignore
-      }
-    };
-
-    const scheduleFlush = () => {
-      if (entry.debounceTimer != null) clearTimeout(entry.debounceTimer);
-      entry.debounceTimer = setTimeout(() => {
-        void flushChange();
-      }, 280);
-    };
-
-    let watcher: FSWatcher;
-    try {
-      watcher = fsWatchFile(trimmed, scheduleFlush);
-    } catch {
-      return;
-    }
-    entry.watcher = watcher;
-    currentFileWatchBySenderId.set(senderId, entry);
-
-    if (!currentFileWatchDestroyHooked.has(sender)) {
-      currentFileWatchDestroyHooked.add(sender);
-      sender.once("destroyed", () => {
-        stopCurrentFileWatch(sender.id);
-      });
-    }
-  });
-
-  ipcMain.handle("shell:openExternal", async (_evt, url: string) => {
     await shell.openExternal(url);
   });
 
@@ -663,9 +585,8 @@ export function registerMainIpcHandlers(
           ? encodingRaw.trim()
           : "utf8";
       try {
-        const buf = iconv.encode(content, encoding);
         await mkdir(path.dirname(resolved), { recursive: true });
-        await writeFile(resolved, buf);
+        await saveEncodedText(resolved, content, encoding);
         return { ok: true as const };
       } catch (e) {
         return {
@@ -685,13 +606,6 @@ export function registerMainIpcHandlers(
       return { ok: true as const };
     },
   );
-
-  ipcMain.handle("fs:emptyDir", async (_evt, dirPath: string) => {
-    const resolved = path.resolve(dirPath);
-    await rm(resolved, { recursive: true, force: true });
-    await mkdir(resolved, { recursive: true });
-    return { ok: true as const };
-  });
 
   /** 删除文件或目录（不存在则忽略）；无插图转换时用于移除残留的 `{basename}.Images/` */
   ipcMain.handle("fs:removePath", async (_evt, targetPath: string) => {
@@ -924,129 +838,6 @@ export function registerMainIpcHandlers(
     for (const win of BrowserWindow.getAllWindows()) {
       win.setBackgroundColor(bg);
       win.webContents.send("theme:sync", theme);
-    }
-  });
-
-  // Stream file content to renderer in chunks. Renderer assembles text + detects chapters.
-  ipcMain.on("file:stream", async (evt, arg: unknown) => {
-    const physicalPath =
-      typeof arg === "string"
-        ? arg
-        : arg &&
-            typeof arg === "object" &&
-            "physicalPath" in arg &&
-            typeof (arg as { physicalPath: unknown }).physicalPath === "string"
-          ? (arg as { physicalPath: string }).physicalPath
-          : "";
-    const sessionFilePathRaw =
-      arg &&
-      typeof arg === "object" &&
-      "sessionFilePath" in arg &&
-      typeof (arg as { sessionFilePath: unknown }).sessionFilePath === "string"
-        ? (arg as { sessionFilePath: string }).sessionFilePath.trim()
-        : "";
-    const sessionFilePath =
-      sessionFilePathRaw.length > 0 ? sessionFilePathRaw : undefined;
-
-    if (!physicalPath) return;
-
-    const sender = evt.sender;
-    const senderId = sender.id;
-    const prevStream = activeStreamBySenderId.get(senderId);
-    if (prevStream) {
-      // 切换文件时立即终止上一个读取流，避免旧 chunk 继续涌入。
-      prevStream.destroy();
-      activeStreamBySenderId.delete(senderId);
-    }
-    const requestId = (streamRequestSeqBySenderId.get(senderId) ?? 0) + 1;
-    streamRequestSeqBySenderId.set(senderId, requestId);
-
-    const streamMeta = {
-      filePath: physicalPath,
-      ...(sessionFilePath != null ? { sessionFilePath } : {}),
-    };
-
-    let totalBytes = 0;
-    try {
-      const st = await stat(physicalPath);
-      if (!st.isFile()) {
-        sender.send("file:stream-error", {
-          requestId,
-          ...streamMeta,
-          message: "路径不是可读文件",
-        });
-        return;
-      }
-      totalBytes = st.size;
-    } catch (err) {
-      sender.send("file:stream-error", {
-        requestId,
-        ...streamMeta,
-        message:
-          err instanceof Error ? err.message : "文件不存在或不可访问",
-      });
-      return;
-    }
-
-    try {
-      const encoding = await detectEncoding(physicalPath);
-      const decoder = iconv.getDecoder(encoding);
-      const fileStream = createReadStream(physicalPath, {
-        highWaterMark: 1024 * 256,
-      });
-      activeStreamBySenderId.set(senderId, fileStream);
-
-      sender.send("file:stream-start", {
-        requestId,
-        ...streamMeta,
-        encoding,
-        totalBytes,
-      });
-
-      let readBytes = 0;
-      fileStream.on("data", (chunk: string | Buffer) => {
-        if (streamRequestSeqBySenderId.get(senderId) !== requestId) return;
-        const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-        readBytes += buf.length;
-        const text = decoder.write(buf);
-        sender.send("file:stream-chunk", {
-          requestId,
-          ...streamMeta,
-          text,
-          readBytes,
-          totalBytes,
-        });
-      });
-      fileStream.on("end", () => {
-        if (streamRequestSeqBySenderId.get(senderId) !== requestId) return;
-        const tail = decoder.end();
-        if (tail) {
-          sender.send("file:stream-chunk", {
-            requestId,
-            ...streamMeta,
-            text: tail,
-            readBytes,
-            totalBytes,
-          });
-        }
-        activeStreamBySenderId.delete(senderId);
-        sender.send("file:stream-end", { requestId, ...streamMeta });
-      });
-      fileStream.on("error", (err) => {
-        if (streamRequestSeqBySenderId.get(senderId) !== requestId) return;
-        activeStreamBySenderId.delete(senderId);
-        sender.send("file:stream-error", {
-          requestId,
-          ...streamMeta,
-          message: err?.message ?? String(err),
-        });
-      });
-    } catch (err) {
-      sender.send("file:stream-error", {
-        requestId,
-        ...streamMeta,
-        message: err instanceof Error ? err.message : String(err),
-      });
     }
   });
 

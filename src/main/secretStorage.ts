@@ -98,42 +98,70 @@ function encryptSecret(plain: string, backend: SecretsBackend): string {
   return encryptAppBound(plain);
 }
 
+/**
+ * secrets 文件只有一个整文件级 backend 标记，但 backend 会在系统密钥环可用性变化时切换
+ * （setSecret / setSecretsBatch 每次写入都按当前可用性重写 file.backend）。
+ * 于是「旧 slot 仍用 A 加密、文件标记已切成 B」的错配会出现；只按标记解密会失败并静默返回空串，
+ * 表现为 API Key / WebDAV 密码「凭空消失」。
+ * 这里改为：先按标记的 backend 解密，失败再按另一种尝试；两种都失败才返回空串并打印告警。
+ */
+// 空串一律视为解密失败：setSecret 从不写入空密钥，decryptAppBound 对过短载荷会返回空串而不抛错，
+// 若当成成功就会跳过另一种 backend 的尝试。
+function trySafeStorageDecrypt(payloadB64: string): string | null {
+  if (!isSystemSecretEncryptionAvailable()) return null;
+  try {
+    const plain = safeStorage.decryptString(Buffer.from(payloadB64, "base64"));
+    return plain ? plain : null;
+  } catch {
+    return null;
+  }
+}
+
+function tryAppBoundDecrypt(payloadB64: string): string | null {
+  try {
+    const plain = decryptAppBound(payloadB64);
+    return plain ? plain : null;
+  } catch {
+    return null;
+  }
+}
+
 function decryptSecret(payloadB64: string, backend: SecretsBackend): string {
   if (!payloadB64) return "";
-  try {
-    if (backend === "safeStorage") {
-      if (!isSystemSecretEncryptionAvailable()) {
-        return decryptAppBound(payloadB64);
-      }
-      return safeStorage.decryptString(Buffer.from(payloadB64, "base64"));
-    }
-    return decryptAppBound(payloadB64);
-  } catch {
-    return "";
+  const attempts =
+    backend === "safeStorage"
+      ? [trySafeStorageDecrypt, tryAppBoundDecrypt]
+      : [tryAppBoundDecrypt, trySafeStorageDecrypt];
+  for (const attempt of attempts) {
+    const plain = attempt(payloadB64);
+    if (plain != null) return plain;
   }
+  console.error(
+    `[secretStorage] 解密失败（backend=${backend}）：对应密钥将按未配置处理，需要重新填写`,
+  );
+  return "";
 }
 
 async function persistSecretsFile(file: SecretsFileV1): Promise<void> {
   const dir = path.dirname(secretsFilePath());
   await mkdir(dir, { recursive: true });
   const p = secretsFilePath();
-  const tmp = `${p}.tmp`;
+  const tmp = `${p}.${randomBytes(8).toString("hex")}.tmp`;
   const json = `${JSON.stringify(file, null, 2)}\n`;
-  await writeFile(tmp, json, "utf-8");
   try {
-    await chmod(tmp, 0o600);
-  } catch {
-    /* Windows 等可能不支持 */
-  }
-  try {
-    await rename(tmp, p);
-  } catch {
-    await writeFile(p, json, "utf-8");
-    try {
-      await chmod(p, 0o600);
-    } catch {
-      /* ignore */
+    await writeFile(tmp, json, { mode: 0o600 });
+    await chmod(tmp, 0o600).catch(() => undefined);
+    for (let retry = 0; ; retry++) {
+      try {
+        await rename(tmp, p);
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (retry >= 2 || !["EBUSY", "EPERM", "EACCES"].includes(code ?? "")) throw error;
+        await new Promise(resolve => setTimeout(resolve, 50 * (retry + 1)));
+      }
     }
+  } finally {
     await unlink(tmp).catch(() => undefined);
   }
   memoryCache = structuredClone(file);
@@ -147,7 +175,10 @@ async function loadSecretsFile(): Promise<SecretsFileV1> {
       raw &&
       typeof raw === "object" &&
       (raw as SecretsFileV1).version === 1 &&
-      typeof (raw as SecretsFileV1).values === "object"
+      (raw as SecretsFileV1).values !== null &&
+      typeof (raw as SecretsFileV1).values === "object" &&
+      !Array.isArray((raw as SecretsFileV1).values) &&
+      Object.values((raw as SecretsFileV1).values).every(v => typeof v === "string")
     ) {
       const file = raw as SecretsFileV1;
       file.backend =
@@ -159,8 +190,9 @@ async function loadSecretsFile(): Promise<SecretsFileV1> {
       memoryCache = file;
       return file;
     }
-  } catch {
-    /* 首次启动 */
+    throw new Error("密钥文件格式异常，已停止写入");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
   }
   const created = emptySecretsFile();
   memoryCache = created;

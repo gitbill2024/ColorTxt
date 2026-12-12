@@ -21,6 +21,19 @@ import {
   isStealthReaderWindow,
 } from "./stealthReader";
 import { isStealthSettingsWindow } from "./stealthSettingsWindow";
+import { installIpcSenderGuard } from "./ipcSenderGuard";
+
+// 必须先于本文件及各 register*IpcHandlers 的任何 ipcMain.handle/on 注册（见模块注释）：
+// 只有应用自有页面的主 frame 才能调用 IPC，书源后台 WebView / 登录验证窗里的第三方页面一律拦截。
+installIpcSenderGuard();
+
+// 确保主进程里未处理的 Promise 拒绝都完整打印到控制台，便于定位线上问题。
+process.on("uncaughtExceptionMonitor", (error, origin) => {
+  console.error("[main]", origin, error.name, error.stack?.split("\n").filter(line => line.startsWith("    at ")));
+});
+process.on("unhandledRejection", (reason) => {
+  console.error("[main] 未处理的 Promise 拒绝:", reason);
+});
 
 // 开发态 DevTools 会对「无 CSP / 含 unsafe-eval」的渲染进程刷安全警告；
 // 主界面 CSP 需 unsafe-eval（文本替换 @js:），登录验证窗还会加载第三方页——无法也不应强行收紧。

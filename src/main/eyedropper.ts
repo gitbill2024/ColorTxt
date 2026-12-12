@@ -18,6 +18,7 @@ import {
   prepareStealthForEyedropper,
   restoreStealthAfterEyedropper,
 } from "./stealthReader";
+import { trustRendererWebContents } from "./ipcSenderGuard";
 
 /** 标记全屏取色覆盖层，避免被当成用户窗挡 quit / 隐身热键误关 */
 const EYEDROPPER_FLAG = "__colortxtEyedropper";
@@ -217,6 +218,11 @@ function createOverlay(shot: Shot): BrowserWindow {
       nodeIntegration: false,
     },
   });
+  trustRendererWebContents(win.webContents, [
+    EYEDROPPER_IPC.ready, EYEDROPPER_IPC.submit, EYEDROPPER_IPC.cancel,
+    EYEDROPPER_IPC.sample, EYEDROPPER_IPC.copy, EYEDROPPER_IPC.toggleFormat,
+    EYEDROPPER_IPC.hover,
+  ]);
   (win as unknown as Record<string, unknown>)[EYEDROPPER_FLAG] = true;
   overlayBoundsByWin.set(win, bounds);
   win.setMenuBarVisibility(false);

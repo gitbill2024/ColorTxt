@@ -1,6 +1,7 @@
 import { BrowserWindow, app, ipcMain, screen } from "electron";
 import path from "node:path";
 import { STEALTH_SETTINGS_IPC } from "@shared/stealthSettingsIpc";
+import { trustRendererWebContents } from "./ipcSenderGuard";
 
 const STEALTH_SETTINGS_FLAG = "__colortxtStealthSettings";
 
@@ -112,6 +113,7 @@ export function openStealthSettingsWindow(): void {
       nodeIntegration: false,
     },
   });
+  trustRendererWebContents(win.webContents);
   (win as unknown as Record<string, unknown>)[STEALTH_SETTINGS_FLAG] = true;
   settingsWin = win;
   win.setMenuBarVisibility(false);

@@ -8,6 +8,7 @@ import {
   type MenuItemConstructorOptions,
 } from "electron";
 import path from "node:path";
+import { trustRendererWebContents } from "./ipcSenderGuard";
 import {
   STEALTH_READER_IPC,
   type StealthBounds,
@@ -543,6 +544,7 @@ function createOverlayWindow(bounds: StealthBounds): BrowserWindow {
     opts.type = "toolbar";
   }
   const win = new BrowserWindow(opts);
+  trustRendererWebContents(win.webContents);
   (win as unknown as Record<string, unknown>)[STEALTH_FLAG] = true;
   overlayLogicalBounds = b;
   assertStealthOverlayAlwaysOnTop(win);

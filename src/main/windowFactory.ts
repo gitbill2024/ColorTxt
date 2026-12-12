@@ -13,6 +13,7 @@ import {
 import { attachWindowCloseRequestGuard } from "./windowCloseGuard";
 import { attachWebContentsExternalLinkPolicy } from "./webContentsExternalLinks";
 import { attachEditableContextMenu } from "./editableContextMenu";
+import { trustRendererWebContents } from "./ipcSenderGuard";
 import {
   destroyAllBackstageWebViews,
   isBackstageWebViewWindow,
@@ -94,6 +95,7 @@ export function createMainWindowFactory(maps: MainWindowMaps): CreateMainWindow 
         nodeIntegration: false,
       },
     });
+    trustRendererWebContents(win.webContents);
     win.setMenuBarVisibility(false);
     win.removeMenu();
     attachWebContentsExternalLinkPolicy(win.webContents);

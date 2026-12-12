@@ -25,9 +25,10 @@ import {
 
 const TXTR_LANGUAGE_ID = "txtr-text";
 
-function waitForLayout(host: HTMLElement): Promise<void> {
+function waitForLayout(host: HTMLElement, isCurrent: () => boolean): Promise<void> {
   return new Promise((resolve) => {
     const tryLayout = () => {
+      if (!isCurrent()) return resolve();
       const { width, height } = host.getBoundingClientRect();
       if (width > 0 && height > 0) {
         resolve();
@@ -69,7 +70,9 @@ export function useReaderSmartFormatDiff(deps: {
   let diffCursorDisposables: monaco.IDisposable[] = [];
   let diffMarginRepairDisposable: monaco.IDisposable | null = null;
 
+  let mountVersion = 0;
   function disposeDiffEditor() {
+    mountVersion++;
     diffUpdateDisposable?.dispose();
     diffUpdateDisposable = null;
     modifiedContentDisposable?.dispose();
@@ -129,7 +132,9 @@ export function useReaderSmartFormatDiff(deps: {
   function scheduleRepairDiffEditorSideMargins() {
     const editor = diffEditor.value;
     if (!editor) return;
-    const run = () => repairDiffEditorSideMargins(editor);
+    const run = () => {
+      if (diffEditor.value === editor) repairDiffEditorSideMargins(editor);
+    };
     run();
     requestAnimationFrame(() => {
       run();
@@ -210,12 +215,14 @@ export function useReaderSmartFormatDiff(deps: {
 
   async function mountDiffEditor(session: SmartFormatReviewSession) {
     disposeDiffEditor();
+    const version = mountVersion;
     await nextTick();
-
     const host = deps.diffHostEl.value;
     if (!host) return;
-
-    await waitForLayout(host);
+    const isCurrent = () => version === mountVersion && deps.session() === session &&
+      deps.diffHostEl.value === host && host.isConnected;
+    await waitForLayout(host, isCurrent);
+    if (!isCurrent()) return;
 
     const input = deps.getCreateOptionsInput();
     monaco.editor.setTheme(
@@ -243,7 +250,9 @@ export function useReaderSmartFormatDiff(deps: {
       disableLineSpacingOnMonacoCodeEditor(editor.getModifiedEditor());
     };
     pinDiffLineSpacingOff();
-    requestAnimationFrame(pinDiffLineSpacingOff);
+    requestAnimationFrame(() => {
+      if (diffEditor.value === editor) pinDiffLineSpacingOff();
+    });
 
     applyDiffSideChrome(editor);
 
@@ -254,7 +263,9 @@ export function useReaderSmartFormatDiff(deps: {
       if (host) enhanceSmartFormatDiffRevertButtons(host);
     });
     modifiedContentDisposable = modifiedModel.onDidChangeContent(() => {
-      requestAnimationFrame(() => refreshChangeCount());
+      requestAnimationFrame(() => {
+        if (diffEditor.value === editor) refreshChangeCount();
+      });
     });
     uninstallRevertUi = installSmartFormatDiffRevertUi(host);
 
@@ -301,7 +312,9 @@ export function useReaderSmartFormatDiff(deps: {
     }
 
     editor.layout();
-    requestAnimationFrame(() => editor.layout());
+    requestAnimationFrame(() => {
+      if (diffEditor.value === editor) editor.layout();
+    });
   }
 
   watch(

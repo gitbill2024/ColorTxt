@@ -1,4 +1,6 @@
-import { open } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import path from "node:path";
+import { open, lstat, realpath, rename, unlink } from "node:fs/promises";
 import iconv from "iconv-lite";
 import jschardet from "jschardet";
 
@@ -158,8 +160,12 @@ export async function detectTextFileEncoding(
 ): Promise<string> {
   const fd = await open(filePath, "r");
   const header = Buffer.alloc(SAMPLE_BYTES);
-  const { bytesRead } = await fd.read(header, 0, header.length, 0);
-  await fd.close();
+  let bytesRead: number;
+  try {
+    ({ bytesRead } = await fd.read(header, 0, header.length, 0));
+  } finally {
+    await fd.close();
+  }
   if (bytesRead === 0) return "utf8";
   return detectEncodingFromSample(header.subarray(0, bytesRead), locale);
 }
@@ -236,4 +242,51 @@ export function decodeHttpResponseBody(
 
   const decoded = decodeWithEncoding(raw, reqCharset);
   return decoded ?? raw.toString("utf8");
+}
+
+/** 只对普通文本执行替换。符号链接指向原目标，多硬链接拒绝静默断开。 */
+export async function saveEncodedText(file: string, content: string, encoding: string) {
+  const entry = await lstat(file).catch(error => {
+    if (error.code !== "ENOENT") throw error;
+    return null;
+  });
+  const target = entry?.isSymbolicLink() ? await realpath(file) : file;
+  const before = entry?.isSymbolicLink() ? await lstat(target) : entry;
+  let addBOM = false;
+  if (before) {
+    if (!before.isFile() || before.nlink > 1) throw new Error("请另存为普通文件，避免断开硬链接");
+    const input = await open(target, "r+");
+    try {
+      const header = Buffer.alloc(3);
+      const { bytesRead } = await input.read(header, 0, 3, 0);
+      addBOM = !content.startsWith("\uFEFF") &&
+        encodingFromBom(header.subarray(0, bytesRead)) === normalizeEncodingName(encoding);
+    } finally {
+      await input.close();
+    }
+  }
+  const data = iconv.encode(content, encoding, { addBOM });
+  const temp = path.join(path.dirname(target), ".colortxt-" + randomUUID() + ".tmp");
+  const output = await open(temp, "wx", before ? 0o600 : 0o666);
+  try {
+    try {
+      await output.writeFile(data);
+      if (before) await output.chmod(before.mode & 0o777);
+      await output.sync();
+    } finally {
+      await output.close();
+    }
+    const current = await lstat(target).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return null;
+    });
+    if (current?.ino !== before?.ino || current?.ctimeMs !== before?.ctimeMs ||
+        current?.size !== before?.size || current?.mtimeMs !== before?.mtimeMs) {
+      throw new Error("保存期间文件发生变化，请检查磁盘文件后重试");
+    }
+    await rename(temp, target);
+  } catch (error) {
+    await unlink(temp).catch(() => undefined);
+    throw error;
+  }
 }

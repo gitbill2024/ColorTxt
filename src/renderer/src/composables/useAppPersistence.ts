@@ -570,7 +570,7 @@ export function useAppPersistence(deps: {
   function mergeFileMetaWithDiskAndPersist(tieBreak: "local" | "remote") {
     const disk = loadFileMetaRecords(window.localStorage, fileMetaKey);
     const merged = mergeFileMetaRecords(deps.fileMetaRecords.value, disk, {
-      preferLocalReadingPath: deps.currentFile.value,
+      preferLocalReadingPath: deps.readingProgressSynced.value ? deps.currentFile.value : null,
       tieBreak,
     });
     deps.fileMetaRecords.value = merged;
@@ -719,12 +719,7 @@ export function useAppPersistence(deps: {
   /** 取消防抖并不受阅读进度同步门控，立即写入 file.meta（关窗等场景须落盘进度/书签/视图状态等） */
   function persistFileMetaImmediate() {
     cancelScheduledFileMetaWrite();
-    // 滚动原地改 progress 不刷新 updatedAt；关窗落盘前抬一下，便于与他窗合并时本窗进度胜出
-    const openPath = deps.currentFile.value?.trim();
-    if (openPath && deps.readingProgressSynced.value) {
-      const cur = findFileMetaRecord(deps.fileMetaRecords.value, openPath);
-      if (cur) cur.updatedAt = Date.now();
-    }
+    // 进度由合并逻辑单独保留，不能把旧书签的时间戳刷新成关窗时间。
     mergeFileMetaWithDiskAndPersist("local");
   }
 
@@ -749,32 +744,10 @@ export function useAppPersistence(deps: {
    */
   function syncFileMetaFromOtherWindow() {
     const disk = loadFileMetaRecords(window.localStorage, fileMetaKey);
-    const openPath = deps.currentFile.value?.trim() ?? "";
-    if (!openPath) {
-      deps.fileMetaRecords.value = disk;
-      rebuildMetaProgressMap();
-      return;
-    }
-    const localCur = findFileMetaRecord(deps.fileMetaRecords.value, openPath);
-    const diskCur = findFileMetaRecord(disk, openPath);
-    if (!localCur || !diskCur) {
-      deps.fileMetaRecords.value = disk;
-      rebuildMetaProgressMap();
-      return;
-    }
-    const openKey = normalizeFileMetaPathKey(openPath);
-    const without = disk.filter(
-      (m) => normalizeFileMetaPathKey(m.path) !== openKey,
-    );
-    deps.fileMetaRecords.value = [
-      {
-        ...diskCur,
-        progress: localCur.progress,
-        editorViewState: localCur.editorViewState,
-        viewportTopPhysicalLine: localCur.viewportTopPhysicalLine,
-      },
-      ...without,
-    ];
+    deps.fileMetaRecords.value = mergeFileMetaRecords(deps.fileMetaRecords.value, disk, {
+      reloadFromDisk: true,
+      preferLocalReadingPath: deps.readingProgressSynced.value ? deps.currentFile.value : null,
+    });
     rebuildMetaProgressMap();
   }
 

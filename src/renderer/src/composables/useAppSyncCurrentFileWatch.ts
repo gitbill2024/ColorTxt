@@ -68,6 +68,7 @@ export function useAppSyncCurrentFileWatch(deps: {
       () => deps.readerEditMode.value,
     ],
     () => {
+      clearReloadTimer();
       void updateWatchFromState();
     },
     { flush: "post" },
@@ -104,7 +105,7 @@ export function useAppSyncCurrentFileWatch(deps: {
           return;
         }
         const cur = deps.currentFile.value?.trim();
-        if (!cur) return;
+        if (cur !== sessionPath || deps.physicalReaderPath.value?.trim() !== phys) return;
         const physicalLine = deps.stream.viewportDisplayLineToPhysicalLine(
           deps.viewportEndLine.value,
         );
