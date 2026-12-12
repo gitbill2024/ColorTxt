@@ -26,8 +26,10 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      # Hosted Linux runners lack a usable Chromium SUID helper. Scope the
+      # workaround to Electron probes, never the build or packaged app.
       - name: Reader window smoke test
-        run: xvfb-run -a node scripts/reader-window-test.cjs
+        run: ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a node scripts/reader-window-test.cjs
       # npm ci 已通过 postinstall 执行原生重建。
       - run: npx electron-vite build
       - name: App smoke test
@@ -36,8 +38,8 @@ jobs:
         run: |
           if [ "$FULL" = true ]; then
             node scripts/sync-blocking-measure.cjs --prototype
-            xvfb-run -a npx electron scripts/native-abi-check.cjs
-            xvfb-run -a node scripts/app-smoke-test.cjs
+            ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a npx electron scripts/native-abi-check.cjs
+            ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a node scripts/app-smoke-test.cjs
           else
-            xvfb-run -a node scripts/app-smoke-test.cjs --fast
+            ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a node scripts/app-smoke-test.cjs --fast
           fi
