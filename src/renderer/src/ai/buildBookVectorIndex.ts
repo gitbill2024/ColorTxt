@@ -60,7 +60,9 @@ export async function runAiBookVectorIndexBuild(params: {
 
   hooks.clearError();
   const cfg = await window.colorTxt.ai.configGet();
+  if (abortAsConfigured()) return false;
   const blockMsg = await getBuiltinEmbeddingBlockMessage(cfg);
+  if (abortAsConfigured()) return false;
   if (blockMsg) {
     hooks.setPhaseError();
     hooks.setError(blockMsg);
@@ -93,6 +95,8 @@ export async function runAiBookVectorIndexBuild(params: {
       if (abortAsConfigured()) return false;
       const batch = texts.slice(i, i + embedBatchSize);
       const emb = await window.colorTxt.ai.embed(batch, embedRequestId);
+      if (abortAsConfigured()) return false;
+      if (emb.length !== batch.length) throw new Error("返回的向量数量与文本分块数量不一致");
       allEmb.push(...emb);
       embedCurrent = Math.min(embedTotal, embedCurrent + 1);
       hooks.onEmbedProgress(embedCurrent, embedTotal);

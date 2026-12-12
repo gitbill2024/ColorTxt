@@ -148,18 +148,41 @@ async function getBgl(
   return reader;
 }
 
-export function dropDictionaryCaches(id?: string): void {
-  if (id) {
-    stardictCache.delete(id);
-    dictCache.delete(id);
-    slobCache.delete(id);
-    bglCache.delete(id);
-  } else {
-    stardictCache.clear();
-    dictCache.clear();
-    slobCache.clear();
-    bglCache.clear();
+type DisposableReader = { dispose(): Promise<void> };
+
+function takeReaders<V extends DisposableReader>(
+  map: Map<string, V>,
+  id?: string,
+): V[] {
+  if (!id) {
+    const all = [...map.values()];
+    map.clear();
+    return all;
   }
+  const one = map.get(id);
+  map.delete(id);
+  return one ? [one] : [];
+}
+
+/** 先摘除缓存再关闭句柄；Windows 下必须先关再删文件。 */
+export async function closeDictionaryCaches(id?: string): Promise<void> {
+  const readers: DisposableReader[] = [
+    ...takeReaders(stardictCache, id),
+    ...takeReaders(dictCache, id),
+    ...takeReaders(slobCache, id),
+    ...takeReaders(bglCache, id),
+  ];
+  await Promise.all(
+    readers.map((r) =>
+      r.dispose().catch(() => {
+        // 关闭失败不该阻断调用方
+      }),
+    ),
+  );
+}
+
+export function dropDictionaryCaches(id?: string): void {
+  void closeDictionaryCaches(id);
 }
 
 async function lookupLocal(

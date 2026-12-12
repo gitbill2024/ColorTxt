@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import { BrowserWindow } from "electron";
 import type { BookSourceRecord } from "@shared/bookSource/types";
 import {
@@ -14,6 +15,7 @@ import {
 import type { JsExtensionHost } from "./jsExtensions";
 
 export type BackstageWebViewOptions = {
+  signal?: AbortSignal;
   html?: string | null;
   url?: string | null;
   js?: string | null;
@@ -222,6 +224,7 @@ export async function runBackstageWebView(
   opts: BackstageWebViewOptions,
 ): Promise<string> {
   // 对齐 Legado BackstageWebView.getStrResponse：withTimeout(60000)
+  opts.signal?.throwIfAborted();
   const timeoutMs = opts.timeoutMs ?? 60_000;
   const pageUrl = (opts.url?.trim() || "about:blank").split(",")[0]!.trim();
   const html = opts.html?.trim() ?? "";
@@ -253,6 +256,9 @@ export async function runBackstageWebView(
     headers["user-agent"] ??
     getWebViewUserAgent();
 
+  opts.signal?.throwIfAborted();
+  const lifetime = new AbortController();
+  const signal = opts.signal ? AbortSignal.any([opts.signal, lifetime.signal]) : lifetime.signal;
   const win = new BrowserWindow({
     show: false,
     width: 1280,
@@ -281,13 +287,20 @@ export async function runBackstageWebView(
       }
     }
 
+    signal.throwIfAborted();
     if (opts.overrideUrlRegex) {
       const re = new RegExp(opts.overrideUrlRegex);
       return await new Promise<string>((resolve, reject) => {
         const timer = setTimeout(
-          () => reject(new Error("webView 跳转匹配超时")),
+          () => { cleanup(); reject(new Error("webView 跳转匹配超时")); },
           timeoutMs,
         );
+        const onAbort = () => {
+          clearTimeout(timer);
+          cleanup();
+          reject(signal.reason);
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
         const onNav = (_event: Electron.Event, url: string) => {
           if (!re.test(url)) return;
           clearTimeout(timer);
@@ -295,6 +308,7 @@ export async function runBackstageWebView(
           resolve(url);
         };
         const cleanup = () => {
+          signal.removeEventListener("abort", onAbort);
           wc.removeListener("will-navigate", onNav);
           wc.removeListener("did-navigate", onNav);
         };
@@ -317,7 +331,7 @@ export async function runBackstageWebView(
     });
 
     if (delayMs > 0) {
-      await new Promise((r) => setTimeout(r, delayMs));
+      await sleep(delayMs, undefined, { signal });
     }
 
     if (opts.injectResult != null) {
@@ -331,7 +345,9 @@ export async function runBackstageWebView(
     // 额外：JS 挑战页（fffffffffffffffffff / 短 probe.js）对 HTML 类脚本也继续等。
     let last = "";
     for (let retry = 0; ; retry++) {
+      signal.throwIfAborted();
       const raw = await wc.executeJavaScript(wrappedScript, true);
+      signal.throwIfAborted();
       last = typeof raw === "string" ? raw : String(raw ?? "");
       if (!shouldRetryWebViewResult(last, userScript)) break;
       if (retry >= 30) {
@@ -349,7 +365,7 @@ export async function runBackstageWebView(
         // 挑战页等满仍返回最后一次 HTML，由上层决定是否可用
         break;
       }
-      await new Promise((r) => setTimeout(r, 1000));
+      await sleep(1000, undefined, { signal });
     }
 
     if (pageUrl.startsWith("http")) {
@@ -358,22 +374,18 @@ export async function runBackstageWebView(
     return last;
   };
 
-  const work = run();
-  // 超时后仍会 destroy 窗口；吞掉后到的拒绝，避免 unhandledRejection
-  void work.catch(() => {});
-  let overallTimer: ReturnType<typeof setTimeout> | undefined;
+  const timer = setTimeout(() => lifetime.abort(new Error("webView 总体超时")), timeoutMs);
+  let abort: () => void;
+  const aborted = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
+  });
   try {
-    return await Promise.race([
-      work,
-      new Promise<string>((_, reject) => {
-        overallTimer = setTimeout(
-          () => reject(new Error("webView 总体超时")),
-          timeoutMs,
-        );
-      }),
-    ]);
+    return await Promise.race([run(), aborted]);
   } finally {
-    if (overallTimer) clearTimeout(overallTimer);
+    clearTimeout(timer);
+    signal.removeEventListener("abort", abort!);
+    lifetime.abort();
     destroyBackstageWindow(win);
   }
 }
@@ -398,11 +410,13 @@ async function loadWebViewContent(
 ): Promise<void> {
   await new Promise<void>((resolve, reject) => {
     const timer = setTimeout(
-      () => reject(new Error("webView 页面加载超时")),
+      () => failHard(new Error("webView 页面加载超时")),
       timeoutMs,
     );
     let settled = false;
+    const destroyed = () => failHard(new Error("webView 窗口已关闭"));
     const cleanup = () => {
+      wc.removeListener("destroyed", destroyed);
       wc.removeListener("did-finish-load", done);
       wc.removeListener("did-fail-load", fail);
     };
@@ -438,6 +452,7 @@ async function loadWebViewContent(
       if (isSoftWebViewLoadError(0, err)) return;
       failHard(err instanceof Error ? err : new Error(String(err)));
     };
+    wc.once("destroyed", destroyed);
     wc.once("did-finish-load", done);
     // 勿用 once：子框架失败会消费掉监听器，漏掉之后真正的主框架失败
     wc.on("did-fail-load", fail);

@@ -107,9 +107,9 @@ export function registerVoiceReadIpcHandlers(): void {
       const abortOnSenderDestroyed = () => ac.abort();
       evt.sender.once("destroyed", abortOnSenderDestroyed);
       try {
-        const result = normalizeSynthesisResultForIpc(
-          await synthesizeVoiceReadAudio(req, ac.signal),
-        );
+        const audio = await synthesizeVoiceReadAudio(req, ac.signal);
+        if (ac.signal.aborted) return { ok: false, error: "interrupted" };
+        const result = normalizeSynthesisResultForIpc(audio);
         return { ok: true, result };
       } catch (e) {
         return {

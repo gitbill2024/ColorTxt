@@ -254,25 +254,18 @@ export function indexHasBook(bookHash: string): boolean {
   return Boolean(row);
 }
 
+function removeBookRows(database: Database.Database, bookHash: string) {
+  const rows = database.prepare("SELECT rowid FROM id_mapping WHERE book_hash = ?")
+    .all(bookHash) as { rowid: number }[];
+  const removeVector = database.prepare("DELETE FROM vec_embeddings WHERE rowid = ?");
+  for (const row of rows) removeVector.run(BigInt(row.rowid));
+  database.prepare("DELETE FROM id_mapping WHERE book_hash = ?").run(bookHash);
+  database.prepare("DELETE FROM chunks WHERE book_hash = ?").run(bookHash);
+}
+
 export function deleteBookIndex(bookHash: string): void {
   const database = getAiVectorDb();
-  const ids = database
-    .prepare(`SELECT id FROM chunks WHERE book_hash = ?`)
-    .all(bookHash) as { id: string }[];
-
-  const tx = database.transaction(() => {
-    for (const { id } of ids) {
-      const r = database
-        .prepare(`SELECT rowid FROM id_mapping WHERE chunk_id = ?`)
-        .get(id) as { rowid: number } | undefined;
-      if (r) {
-        database.prepare(`DELETE FROM vec_embeddings WHERE rowid = ?`).run(r.rowid);
-      }
-      database.prepare(`DELETE FROM id_mapping WHERE chunk_id = ?`).run(id);
-    }
-    database.prepare(`DELETE FROM chunks WHERE book_hash = ?`).run(bookHash);
-  });
-  tx();
+  database.transaction(() => removeBookRows(database, bookHash))();
 }
 
 /** 清空全部向量索引与分块（保留会话表与当前嵌入维度）。 */
@@ -282,8 +275,11 @@ export function deleteAllBookIndexes(): void {
   createVecTables(db, openedDim);
 }
 
-export function insertChunksBatch(records: AIChunkRecord[]): void {
-  if (records.length === 0) return;
+export function replaceBookIndex(bookHash: string, records: AIChunkRecord[]): void {
+  if (!bookHash.trim() || !records.length || records.some(r =>
+    r.bookHash !== bookHash || !r.id.trim() || r.embedding.length !== openedDim ||
+    r.embedding.some(value => !Number.isFinite(Math.fround(value)))
+  )) throw new Error("索引数据不完整或向量维度不匹配，保留原索引");
   const database = getAiVectorDb();
   const now = Date.now();
   const insChunk = database.prepare(`
@@ -298,6 +294,7 @@ export function insertChunksBatch(records: AIChunkRecord[]): void {
   );
 
   const tx = database.transaction(() => {
+    removeBookRows(database, bookHash);
     for (const r of records) {
       insChunk.run({
         id: r.id,

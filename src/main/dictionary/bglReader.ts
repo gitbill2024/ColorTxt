@@ -206,6 +206,14 @@ export class BglReader {
     });
   }
 
+  /** 释放整份解压数据与索引（词典被移除/根目录切换时调用）。 */
+  async dispose(): Promise<void> {
+    this.data = new Uint8Array(0);
+    this.entries = [];
+    this.index.clear();
+    this.entryCount = 0;
+  }
+
   private resolveMetadata(
     rawInfo: Map<number, Uint8Array>,
     defaultCharset: string,

@@ -88,8 +88,10 @@ async function fetchWithLoginCheck(
   source: BookSourceRecord,
   key: string,
   logs: string[],
+  signal?: AbortSignal,
 ): Promise<StrResponse> {
-  let res = await analyzeUrl.getStrResponse();
+  const res = await analyzeUrl.getStrResponse({ signal });
+  signal?.throwIfAborted();
   if (!source.loginCheckJs?.trim()) return res;
   return runLoginCheckJs(analyzeUrl, source, res, key, logs);
 }
@@ -444,6 +446,7 @@ export async function searchBook(
   key: string,
   page = 1,
   logs: string[] = [],
+  signal?: AbortSignal,
 ): Promise<SearchBookItem[]> {
   if (isFanqieSource(source)) {
     try {
@@ -471,9 +474,10 @@ export async function searchBook(
   let res: StrResponse;
   try {
     if (source.loginCheckJs?.trim()) {
-      res = await fetchWithLoginCheck(analyzeUrl, source, key, logs);
+      res = await fetchWithLoginCheck(analyzeUrl, source, key, logs, signal);
     } else {
-      res = await analyzeUrl.getStrResponse();
+      res = await analyzeUrl.getStrResponse({ signal });
+      signal?.throwIfAborted();
       res = await awaitLoginForSearchPage(source, res, analyzeUrl, logs);
     }
   } catch (e) {
@@ -483,6 +487,7 @@ export async function searchBook(
     }
     throw e;
   }
+  signal?.throwIfAborted();
   if (!res.body?.trim()) {
     logs.push(
       `[search] 接口返回空响应 (HTTP ${res.statusCode ?? "?"})。` +

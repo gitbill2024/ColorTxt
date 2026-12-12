@@ -165,6 +165,7 @@ export async function embedTexts(
   signal?: AbortSignal,
   cfg?: AIConfig,
 ): Promise<number[][]> {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
   const batchSize =
     endpoint.provider === "builtin"
       ? BUILTIN_EMBEDDING_BATCH_SIZE

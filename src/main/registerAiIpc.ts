@@ -91,7 +91,7 @@ import {
   deleteAllThreads,
   deleteEmptyThreadsForBook,
   indexHasBook,
-  insertChunksBatch,
+  replaceBookIndex,
   listMessages,
   listThreads,
   openOrRecreateAiVectorDb,
@@ -479,6 +479,7 @@ export function registerAiIpcHandlers(): void {
       }
       try {
         await loadBuiltinEmbeddingModel(cfgDraft, modelId, (progress) => {
+          if (evt.sender.isDestroyed()) return;
           evt.sender.send("ai:embedding:loadProgress", {
             modelId,
             progress,
@@ -511,7 +512,6 @@ export function registerAiIpcHandlers(): void {
       if (!modelId.trim()) return { ok: false, error: "缺少 modelId" };
       try {
         await clearBuiltinModelCache(cfgDraft, modelId);
-        await disposeLocalEmbeddingBackend();
         return { ok: true };
       } catch (e) {
         return {
@@ -741,10 +741,15 @@ export function registerAiIpcHandlers(): void {
 
       const records: AIChunkRecord[] = [];
       for (const r of recordsRaw) {
-        if (!isRecord(r)) continue;
+        if (!isRecord(r) || typeof r.id !== "string" || r.bookHash !== bookHash ||
+            typeof r.content !== "string" || !Number.isInteger(r.chapterIndex) ||
+            !Number.isInteger(r.charStart) || !Number.isInteger(r.charEnd)) {
+          return { ok: false, error: "无效索引分块" };
+        }
         const emb = r.embedding;
-        if (!Array.isArray(emb) || emb.some((x) => typeof x !== "number"))
-          continue;
+        if (!Array.isArray(emb) || !emb.every(Number.isFinite)) {
+          return { ok: false, error: "无效向量" };
+        }
         records.push({
           id: String(r.id),
           bookHash: String(r.bookHash),
@@ -759,8 +764,7 @@ export function registerAiIpcHandlers(): void {
       }
 
       try {
-        deleteBookIndex(bookHash);
-        insertChunksBatch(records);
+        replaceBookIndex(bookHash, records);
         return { ok: true };
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

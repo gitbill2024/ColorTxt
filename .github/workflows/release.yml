@@ -95,7 +95,16 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # 发版前兜底：类型错误或既有单测失败时不要产出安装包（5 个矩阵作业各跑一次）
+      - name: Type check
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
       - name: Build application
+        env:
+          COLORTXT_PATCH_STRICT: "1"
         run: npx electron-vite build
 
       # 按目标架构重建 Electron 原生模块（与 postinstall 宿主架构可能不同）

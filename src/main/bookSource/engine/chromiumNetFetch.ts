@@ -93,7 +93,12 @@ export function sanitizeBookSourceRequestHeaders(
   return out;
 }
 
-function applySetCookieFromResponse(url: string, res: Response): void {
+function applySetCookieFromResponse(
+  url: string,
+  res: Response,
+  saveCookieJar: boolean,
+): void {
+  if (!saveCookieJar) return;
   const setCookie = res.headers.getSetCookie?.() ?? [];
   if (setCookie.length > 0) {
     setCookieFromResponse(url, setCookie);
@@ -107,6 +112,7 @@ async function decodeFetchResult(
   url: string,
   res: Response,
   charset?: string,
+  saveCookieJar = true,
 ): Promise<ChromiumNetFetchResult> {
   const buf = Buffer.from(await res.arrayBuffer());
   if (buf.length > MAX_BYTES) {
@@ -117,7 +123,7 @@ async function decodeFetchResult(
     charset,
     contentType,
   });
-  applySetCookieFromResponse(url, res);
+  applySetCookieFromResponse(url, res, saveCookieJar);
   return {
     url: res.url || url,
     body,
@@ -138,6 +144,8 @@ async function fetchViaUndici(opts: {
   proxy?: string | null;
   redirect?: RequestRedirect;
   signal?: AbortSignal;
+  /** 是否把响应 Set-Cookie 写入 CookieJar；默认 true */
+  saveCookieJar?: boolean;
 }): Promise<ChromiumNetFetchResult> {
   const method = opts.method.toUpperCase();
   const init: RequestInit & { dispatcher?: unknown } = {
@@ -160,7 +168,7 @@ async function fetchViaUndici(opts: {
     ) as BodyInit;
   }
   const res = await fetch(opts.url, init);
-  return decodeFetchResult(opts.url, res, opts.charset);
+  return decodeFetchResult(opts.url, res, opts.charset, opts.saveCookieJar);
 }
 
 /**
@@ -182,6 +190,11 @@ export async function fetchViaChromiumNet(opts: {
   redirect?: RequestRedirect;
   /** 调用方取消（与超时信号合并） */
   signal?: AbortSignal;
+  /**
+   * 是否把响应 Set-Cookie 写入 CookieJar；默认 true。
+   * 未启用 `enabledCookieJar` 的书源须传 false，避免把会话 Cookie 写进同域共享库。
+   */
+  saveCookieJar?: boolean;
 }): Promise<ChromiumNetFetchResult> {
   const method = (opts.method ?? "GET").toUpperCase();
   const headers = sanitizeBookSourceRequestHeaders({
@@ -210,6 +223,7 @@ export async function fetchViaChromiumNet(opts: {
       proxy: opts.proxy,
       redirect: opts.redirect,
       signal: opts.signal,
+      saveCookieJar: opts.saveCookieJar,
     });
   } catch (undiciErr) {
     if (opts.signal?.aborted) throw undiciErr;
@@ -224,6 +238,7 @@ export async function fetchViaChromiumNet(opts: {
         proxy: opts.proxy,
         redirect: opts.redirect,
         signal: opts.signal,
+        saveCookieJar: opts.saveCookieJar,
       });
     } catch {
       throw undiciErr;
@@ -262,6 +277,8 @@ async function fetchViaChromiumSession(opts: {
   proxy?: string | null;
   redirect?: RequestRedirect;
   signal?: AbortSignal;
+  /** 是否把响应 Set-Cookie 写入 CookieJar；默认 true */
+  saveCookieJar?: boolean;
 }): Promise<ChromiumNetFetchResult> {
   const method = opts.method.toUpperCase();
   const init: RequestInit = {
@@ -289,5 +306,5 @@ async function fetchViaChromiumSession(opts: {
   const { ses, proxyReady } = getBookSourceNetSession(opts.proxy);
   await proxyReady;
   const res = await ses.fetch(opts.url, init);
-  return decodeFetchResult(opts.url, res, opts.charset);
+  return decodeFetchResult(opts.url, res, opts.charset, opts.saveCookieJar);
 }

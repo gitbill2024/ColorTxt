@@ -3,6 +3,7 @@ import { computed } from "vue";
 import "katex/dist/katex.min.css";
 import { marked } from "../utils/aiMarkdownMarkedSetup";
 import { ensureSpacesAroundMarkdownStrongPairs } from "../utils/aiMarkdownMarkedPrep";
+import { sanitizeAiHtml } from "../utils/htmlSanitize";
 import type { Chapter } from "../chapter";
 import {
   chapterNumStrFromMarkerMatch,
@@ -84,7 +85,8 @@ const html = computed(() => {
   let md = formatAiAssistantAnswerForDisplay(props.source);
   md = ensureSpacesAroundMarkdownStrongPairs(md);
   const parsed = marked.parse(md, { breaks: true, async: false }) as string;
-  return injectChapterRefButtons(parsed, props.chapters);
+  // 先消毒再注入章节按钮：按钮由本组件生成，不需要过白名单
+  return injectChapterRefButtons(sanitizeAiHtml(parsed), props.chapters);
 });
 
 const emit = defineEmits<{

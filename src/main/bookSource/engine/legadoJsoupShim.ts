@@ -643,6 +643,7 @@ function createJsoupConnection(url: string): Record<string, unknown> {
       method: state.method,
       headers,
       body: state.body,
+      saveCookieJar: Boolean(host?.source?.enabledCookieJar),
     });
     return parseHtml(res.body);
   };

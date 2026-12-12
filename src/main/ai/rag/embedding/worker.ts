@@ -19,7 +19,7 @@ let pipeline: ((
   opts: { pooling: "mean"; normalize: boolean },
 ) => Promise<{ data: Float32Array | number[]; dims: number[] }>) | null = null;
 let currentModelId: string | null = null;
-const embedAbortByRequest = new Set<string>();
+const activeEmbeds = new Map<string, boolean>();
 
 function post(msg: unknown) {
   parentPort?.postMessage(msg);
@@ -79,23 +79,22 @@ async function handleEmbed(msg: Extract<WorkerIn, { type: "embed" }>) {
     });
     return;
   }
+  const model = pipeline;
+  activeEmbeds.set(msg.requestId, false);
+  function checkActive() {
+    if (activeEmbeds.get(msg.requestId)) throw new Error("Aborted");
+    if (model !== pipeline) throw new Error("MODEL_NOT_LOADED");
+  }
   try {
     const embeddings: number[][] = [];
     const total = msg.texts.length;
     for (let i = 0; i < total; i++) {
-      if (embedAbortByRequest.has(msg.requestId)) {
-        embedAbortByRequest.delete(msg.requestId);
-        post({
-          type: "embed:error",
-          requestId: msg.requestId,
-          error: "Aborted",
-        });
-        return;
-      }
-      const output = await pipeline!(msg.texts[i]!, {
+      checkActive();
+      const output = await model(msg.texts[i]!, {
         pooling: "mean",
         normalize: true,
       });
+      checkActive();
       const dim = output.dims[1] ?? 0;
       embeddings.push(
         Array.from(output.data as Float32Array).slice(0, dim),
@@ -109,15 +108,15 @@ async function handleEmbed(msg: Extract<WorkerIn, { type: "embed" }>) {
         });
       }
     }
-    embedAbortByRequest.delete(msg.requestId);
     post({ type: "embed:done", requestId: msg.requestId, embeddings });
   } catch (err) {
-    embedAbortByRequest.delete(msg.requestId);
     post({
       type: "embed:error",
       requestId: msg.requestId,
       error: err instanceof Error ? err.message : String(err),
     });
+  } finally {
+    activeEmbeds.delete(msg.requestId);
   }
 }
 
@@ -135,11 +134,7 @@ async function handleClearCache(msg: Extract<WorkerIn, { type: "clearCache" }>) 
       msg.transformersCacheDir,
       ...hfModelIdToCachePathSegments(msg.hfModelId),
     );
-    try {
-      await rm(target, { recursive: true, force: true });
-    } catch {
-      /* ignore missing */
-    }
+    await rm(target, { recursive: true, force: true });
     post({ type: "clearCache:done" });
   } catch (err) {
     post({
@@ -152,7 +147,9 @@ async function handleClearCache(msg: Extract<WorkerIn, { type: "clearCache" }>) 
 parentPort?.on("message", (msg: WorkerIn) => {
   if (msg.type === "load") void handleLoad(msg);
   else if (msg.type === "embed") void handleEmbed(msg);
-  else if (msg.type === "embed:abort") embedAbortByRequest.add(msg.requestId);
+  else if (msg.type === "embed:abort" && activeEmbeds.has(msg.requestId)) {
+    activeEmbeds.set(msg.requestId, true);
+  }
   else if (msg.type === "dispose") void handleDispose();
   else if (msg.type === "clearCache") void handleClearCache(msg);
 });

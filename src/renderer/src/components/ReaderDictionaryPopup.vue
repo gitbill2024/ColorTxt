@@ -5,6 +5,7 @@ import { dictionaryDisplayName } from "../constants/dictionarySettings";
 import LoadingDotsBounce from "./LoadingDotsBounce.vue";
 import DictHtmlFrame from "./DictHtmlFrame.vue";
 import { isPointerOnAppModalAbove, registerModal } from "../utils/modalStack";
+import { sanitizeDictionaryHtml } from "../utils/htmlSanitize";
 import type { DictionarySettings } from "@shared/dictionaryTypes";
 import type { DictionaryLookupResultItem } from "@shared/dictionaryTypes";
 
@@ -223,14 +224,8 @@ async function goBackInSlot(providerId: string) {
 }
 
 function sanitizeHtml(html: string): string {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, "")
-    .replace(/<iframe[\s\S]*?<\/iframe>/gi, "")
-    .replace(/<object[\s\S]*?<\/object>/gi, "")
-    .replace(/<embed[\s\S]*?>/gi, "")
-    .replace(/\son\w+\s*=\s*(['"]).*?\1/gi, "")
-    .replace(/\son\w+\s*=\s*[^\s>]+/gi, "")
-    .replace(/javascript:/gi, "");
+  // 词库 HTML 来自第三方文件：走统一白名单消毒（保留 style / font / 图片 / 发音 data: URI）
+  return sanitizeDictionaryHtml(html);
 }
 
 /** 应用自己拼的 HTML（Wiki / Wiktionary），暗色下跟主题色，不用浅底板 */

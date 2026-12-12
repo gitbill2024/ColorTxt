@@ -2,16 +2,22 @@
  * DictZip / raw .dict random-access reader.
  * Chunks end at Z_FULL_FLUSH (BFINAL=0); use streaming Inflate, not inflateSync.
  */
-import { open as fsOpen, readFile } from "node:fs/promises";
+import { createReadStream, createWriteStream, rmSync } from "node:fs";
+import { mkdtemp, open as fsOpen, rm } from "node:fs/promises";
 import type { FileHandle } from "node:fs/promises";
-import { gunzipSync } from "node:zlib";
-import pako from "pako";
+import { createGunzip, inflateRawSync, constants } from "node:zlib";
+import { pipeline } from "node:stream/promises";
+import os from "node:os";
+import path from "node:path";
+
 
 const GZIP_MAGIC0 = 0x1f;
 const GZIP_MAGIC1 = 0x8b;
 
 export type DictBody = {
   read(offset: number, size: number): Promise<Buffer>;
+  /** 释放底层文件句柄（临时文件实现还会删除临时文件）。可选，便于旧实现兼容。 */
+  close?(): Promise<void>;
 };
 
 export type DictZipMeta = {
@@ -79,19 +85,19 @@ export function parseDictZipHeader(bytes: Uint8Array): DictZipMeta | null {
   return { chlen, chunkSizes, compressedDataOffset: offset };
 }
 
-/** DictZip ???raw deflate + Z_FULL_FLUSH?windowBits=-15? */
+/**
+ * 解压一个 DictZip 分块：各块以 Z_FULL_FLUSH 结尾（BFINAL=0），
+ * 用 inflateRaw + Z_SYNC_FLUSH 才能在一次调用里吐出全部输出。
+ * （pako 的 push(chunk, false) 只在 Z_STREAM_END 时产出结果，会永远是空值。）
+ */
 export function inflateChunkStreaming(
   chunkBytes: Uint8Array,
 ): Uint8Array | null {
   try {
-    const inf = new pako.Inflate({ windowBits: -15 });
-    inf.push(chunkBytes, false);
-    if (inf.err) return null;
-    const result = inf.result;
-    if (!result || (result as Uint8Array).length === 0) return null;
-    return result instanceof Uint8Array
-      ? result
-      : new Uint8Array(result as unknown as ArrayBuffer);
+    const out = inflateRawSync(chunkBytes, {
+      finishFlush: constants.Z_SYNC_FLUSH,
+    });
+    return out.length === 0 ? null : out;
   } catch {
     return null;
   }
@@ -124,37 +130,100 @@ class LRU<K, V> {
   }
 }
 
-class BufferedDictBody implements DictBody {
-  constructor(private readonly buf: Buffer) {}
+/** 直接把 .dict 当随机访问文件读，避免整份载入内存。 */
+class FileDictBody implements DictBody {
+  protected readonly fh: FileHandle;
+  protected readonly fileSize: number;
+
+  constructor(fh: FileHandle, fileSize: number) {
+    this.fh = fh;
+    this.fileSize = fileSize;
+  }
+
   async read(offset: number, size: number): Promise<Buffer> {
-    return this.buf.subarray(offset, offset + size);
+    if (size <= 0 || offset < 0 || offset >= this.fileSize) {
+      return Buffer.alloc(0);
+    }
+    const start = Math.min(offset, this.fileSize);
+    const len = Math.min(size, this.fileSize - start);
+    const buf = Buffer.allocUnsafe(len);
+    const { bytesRead } = await this.fh.read(buf, 0, len, start);
+    return buf.subarray(0, bytesRead);
+  }
+
+  async close(): Promise<void> {
+    await this.fh.close();
+  }
+}
+
+/** 进程退出时的临时文件兜底清理（正常路径由 close() 删除）。 */
+const tempDirs = new Set<string>();
+let exitCleanupInstalled = false;
+function trackTempDir(dir: string): void {
+  tempDirs.add(dir);
+  if (exitCleanupInstalled) return;
+  exitCleanupInstalled = true;
+  process.once("exit", () => {
+    for (const d of tempDirs) {
+      try {
+        rmSync(d, { recursive: true, force: true });
+      } catch {
+        // ignore
+      }
+    }
+    tempDirs.clear();
+  });
+}
+
+/** 解压产物在临时目录里，close() 时整目录删除。 */
+class TempFileDictBody extends FileDictBody {
+  private readonly tempDir: string;
+
+  constructor(fh: FileHandle, fileSize: number, tempDir: string) {
+    super(fh, fileSize);
+    this.tempDir = tempDir;
+    trackTempDir(tempDir);
+  }
+
+  override async close(): Promise<void> {
+    try {
+      await super.close();
+    } finally {
+      tempDirs.delete(this.tempDir);
+      await rm(this.tempDir, { recursive: true, force: true }).catch(() => {});
+    }
   }
 }
 
 class DictZipChunkedDict implements DictBody {
   private readonly chunkOffsets: number[];
   private readonly chunkCache: LRU<number, Buffer>;
+  private readonly fh: FileHandle;
+  private readonly meta: DictZipMeta;
 
   constructor(
-    private readonly fh: FileHandle,
+    fh: FileHandle,
     _fileSize: number,
-    private readonly meta: DictZipMeta,
+    meta: DictZipMeta,
     cacheSize: number,
   ) {
+    this.fh = fh;
+    this.meta = meta;
     this.chunkCache = new LRU(cacheSize);
-    const offsets: number[] = [];
-    let acc = meta.compressedDataOffset;
-    for (const cs of meta.chunkSizes) {
-      offsets.push(acc);
-      acc += cs;
-    }
-    this.chunkOffsets = offsets;
+    this.chunkOffsets = computeChunkOffsets(meta);
   }
 
   async read(offset: number, size: number): Promise<Buffer> {
     const chlen = this.meta.chlen;
+    const chunkCount = this.meta.chunkSizes.length;
+    if (size <= 0 || offset < 0) return Buffer.alloc(0);
     const startChunk = Math.floor(offset / chlen);
-    const endChunk = Math.floor((offset + size - 1) / chlen);
+    // 与 BufferedDictBody 的 subarray 行为对齐：越过末尾返回空
+    if (startChunk >= chunkCount) return Buffer.alloc(0);
+    const endChunk = Math.min(
+      chunkCount - 1,
+      Math.floor((offset + size - 1) / chlen),
+    );
 
     if (startChunk === endChunk) {
       const chunk = await this.getChunk(startChunk);
@@ -173,38 +242,85 @@ class DictZipChunkedDict implements DictBody {
   private async getChunk(i: number): Promise<Buffer> {
     const cached = this.chunkCache.get(i);
     if (cached) return cached;
-    const start = this.chunkOffsets[i]!;
-    const compressedSize = this.meta.chunkSizes[i]!;
-    const buf = Buffer.alloc(compressedSize);
-    const { bytesRead } = await this.fh.read(buf, 0, compressedSize, start);
-    const compressed = buf.subarray(0, bytesRead);
-    const inflated = inflateChunkStreaming(compressed);
+    const inflated = await readChunk(this.fh, this.meta, this.chunkOffsets, i);
     if (!inflated) throw new Error(`Failed to inflate DictZip chunk ${i}`);
-    const out = Buffer.from(inflated);
-    this.chunkCache.set(i, out);
-    return out;
+    this.chunkCache.set(i, inflated);
+    return inflated;
+  }
+
+  async close(): Promise<void> {
+    await this.fh.close();
   }
 }
 
+function computeChunkOffsets(meta: DictZipMeta): number[] {
+  const offsets: number[] = [];
+  let acc = meta.compressedDataOffset;
+  for (const cs of meta.chunkSizes) {
+    offsets.push(acc);
+    acc += cs;
+  }
+  return offsets;
+}
+
+async function readChunk(
+  fh: FileHandle,
+  meta: DictZipMeta,
+  offsets: number[],
+  i: number,
+): Promise<Buffer | null> {
+  const start = offsets[i];
+  const compressedSize = meta.chunkSizes[i];
+  if (start === undefined || compressedSize === undefined) return null;
+  const buf = Buffer.allocUnsafe(compressedSize);
+  const { bytesRead } = await fh.read(buf, 0, compressedSize, start);
+  const inflated = inflateChunkStreaming(buf.subarray(0, bytesRead));
+  if (!inflated || inflated.length === 0 || inflated.length > meta.chlen) {
+    return null;
+  }
+  return Buffer.from(inflated);
+}
+
+/**
+ * 抽样校验分块确实能独立解压（首块 / 中间块 / 末块）。
+ * 任一块失败都退回整份解压，避免把不兼容的 dz 当成可随机访问。
+ */
 async function probeChunkInflate(
   fh: FileHandle,
   meta: DictZipMeta,
 ): Promise<boolean> {
-  if (meta.chunkSizes.length === 0) return false;
-  const cs = meta.chunkSizes[0]!;
-  const start = meta.compressedDataOffset;
-  const buf = Buffer.alloc(cs);
-  const { bytesRead } = await fh.read(buf, 0, cs, start);
-  const inflated = inflateChunkStreaming(buf.subarray(0, bytesRead));
-  return !!inflated && inflated.length > 0 && inflated.length <= meta.chlen;
+  const count = meta.chunkSizes.length;
+  if (count === 0) return false;
+  const offsets = computeChunkOffsets(meta);
+  const probes = [...new Set([0, count >> 1, count - 1])];
+  for (const i of probes) {
+    if (!(await readChunk(fh, meta, offsets, i))) return false;
+  }
+  return true;
 }
 
-function gunzipTolerant(bytes: Buffer): Buffer {
+async function gunzipToTempFile(
+  filePath: string,
+): Promise<TempFileDictBody> {
+  const tempDir = await mkdtemp(path.join(os.tmpdir(), "colortxt-dict-"));
+  const tempPath = path.join(tempDir, "body.dict");
   try {
-    return gunzipSync(bytes);
-  } catch {
-    // ???? gzip CRC ???pako ???
-    return Buffer.from(pako.ungzip(bytes));
+    await pipeline(
+      createReadStream(filePath),
+      createGunzip(),
+      createWriteStream(tempPath),
+    );
+    const fh = await fsOpen(tempPath, "r");
+    try {
+      const size = (await fh.stat()).size;
+      return new TempFileDictBody(fh, size, tempDir);
+    } catch (e) {
+      await fh.close().catch(() => {});
+      throw e;
+    }
+  } catch (error) {
+    await rm(tempDir, { recursive: true, force: true }).catch(() => {});
+    throw error;
   }
 }
 
@@ -234,12 +350,11 @@ export async function loadDictBody(
         return new DictZipChunkedDict(fh, st.size, meta, cacheSize);
       }
       await fh.close();
-      const all = await readFile(filePath);
-      return new BufferedDictBody(gunzipTolerant(all));
+      return await gunzipToTempFile(filePath);
     }
 
-    await fh.close();
-    return new BufferedDictBody(await readFile(filePath));
+    // 未压缩的 .dict：保留句柄按需读，文件本身不再整份载入内存。
+    return new FileDictBody(fh, st.size);
   } catch (e) {
     try {
       await fh.close();

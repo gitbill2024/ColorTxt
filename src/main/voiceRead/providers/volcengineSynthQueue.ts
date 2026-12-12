@@ -1,14 +1,12 @@
 /** 火山引擎 TTS 全局限流：避免多段并行预取触发 HTTP 429 */
 
+import { setTimeout as sleep } from "node:timers/promises";
+
 const MIN_INTERVAL_MS = 280;
 const MAX_ATTEMPTS = 5;
 
 let tail: Promise<void> = Promise.resolve();
 let lastStartedAt = 0;
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((r) => setTimeout(r, ms));
-}
 
 function isRetryableStatus(status: number): boolean {
   return status === 429 || status === 503 || status === 502;
@@ -22,18 +20,31 @@ function isRetryableFetchError(err: unknown): boolean {
 
 export async function withVolcengineSynthSlot<T>(
   fn: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
+  if (signal?.aborted) throw new Error("interrupted");
   const prev = tail;
   let release!: () => void;
-  tail = new Promise<void>((r) => {
-    release = r;
-  });
-  await prev;
+  const slot = new Promise<void>(resolve => { release = resolve; });
+  // 取消中间的任务不能让后续请求越过仍在运行的前一项。
+  tail = prev.then(() => slot);
   try {
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => reject(new Error("interrupted"));
+      signal?.addEventListener("abort", cancel, { once: true });
+      prev.then(() => {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      });
+    });
     const wait = MIN_INTERVAL_MS - (Date.now() - lastStartedAt);
-    if (wait > 0) await sleep(wait);
+    if (wait > 0) await sleep(wait, undefined, { signal });
+    if (signal?.aborted) throw new Error("interrupted");
     lastStartedAt = Date.now();
     return await fn();
+  } catch (error) {
+    if (signal?.aborted) throw new Error("interrupted");
+    throw error;
   } finally {
     release();
   }
@@ -50,11 +61,12 @@ export async function fetchVolcengineTts(
       if (signal?.aborted) throw new Error("interrupted");
       if (attempt > 0) {
         const backoff = Math.min(8000, 400 * 2 ** attempt);
-        await sleep(backoff);
+        await sleep(backoff, undefined, { signal });
       }
       try {
         const resp = await fetch(url, { ...init, signal });
         if (isRetryableStatus(resp.status) && attempt < MAX_ATTEMPTS - 1) {
+          void resp.body?.cancel().catch(() => undefined);
           lastErr = new Error(`火山引擎语音合成 HTTP ${resp.status}`);
           continue;
         }
@@ -69,5 +81,5 @@ export async function fetchVolcengineTts(
       }
     }
     throw lastErr instanceof Error ? lastErr : new Error("火山引擎语音合成失败");
-  });
+  }, signal);
 }

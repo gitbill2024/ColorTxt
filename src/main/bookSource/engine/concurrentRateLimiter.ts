@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from "node:timers/promises";
 import type { BookSourceRecord } from "@shared/bookSource/types";
 
 type ConcurrentRecord = {
@@ -28,6 +29,7 @@ async function withInflightLimit<T>(
   key: string,
   max: number,
   block: () => Promise<T>,
+  signal?: AbortSignal,
 ): Promise<T> {
   let gate = inflightGateMap.get(key);
   if (!gate) {
@@ -36,18 +38,32 @@ async function withInflightLimit<T>(
   } else if (gate.max !== max) {
     gate.max = max;
   }
-  while (gate.active >= gate.max) {
-    await new Promise<void>((resolve) => {
-      gate!.waiters.push(resolve);
+  if (gate.active >= gate.max) {
+    const waiters = gate.waiters;
+    await new Promise<void>((resolve, reject) => {
+      const resume = () => {
+        signal?.removeEventListener("abort", cancel);
+        resolve();
+      };
+      const cancel = () => {
+        const index = waiters.indexOf(resume);
+        if (index >= 0) waiters.splice(index, 1);
+        reject(signal?.reason);
+      };
+      waiters.push(resume);
+      signal?.addEventListener("abort", cancel, { once: true });
     });
+  } else {
+    gate.active++;
   }
-  gate.active += 1;
   try {
+    signal?.throwIfAborted();
     return await block();
   } finally {
-    gate.active -= 1;
+    // 直接交接名额，避免唤醒前新请求插队。
     const next = gate.waiters.shift();
     if (next) next();
+    else if (--gate.active === 0) inflightGateMap.delete(key);
   }
 }
 
@@ -197,14 +213,15 @@ function fetchStart(source?: BookSourceRecord): ConcurrentRecord | null {
   return fetchRecord;
 }
 
-async function getConcurrentRecord(source?: BookSourceRecord): Promise<void> {
+async function getConcurrentRecord(source?: BookSourceRecord, signal?: AbortSignal): Promise<void> {
   while (true) {
     try {
+      signal?.throwIfAborted();
       fetchStart(source);
       return;
     } catch (e) {
       if (e instanceof ConcurrentException) {
-        await new Promise((r) => setTimeout(r, e.waitTime));
+        await sleep(e.waitTime, undefined, { signal });
         continue;
       }
       throw e;
@@ -215,8 +232,9 @@ async function getConcurrentRecord(source?: BookSourceRecord): Promise<void> {
 export class ConcurrentRateLimiter {
   constructor(private source?: BookSourceRecord) {}
 
-  async withLimit<T>(block: () => Promise<T>): Promise<T> {
-    await getConcurrentRecord(this.source);
+  async withLimit<T>(block: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    await getConcurrentRecord(this.source, signal);
+    signal?.throwIfAborted();
     return block();
   }
 }
@@ -225,13 +243,15 @@ export async function withSourceRateLimit<T>(
   source: BookSourceRecord | undefined,
   block: () => Promise<T>,
   skip = false,
+  signal?: AbortSignal,
 ): Promise<T> {
+  signal?.throwIfAborted();
   if (skip || !source) return block();
   const rate = source.concurrentRate?.trim();
   if (rate && rate !== "0") {
-    return new ConcurrentRateLimiter(source).withLimit(block);
+    return new ConcurrentRateLimiter(source).withLimit(block, signal);
   }
   const key = source.bookSourceUrl?.trim();
   if (!key) return block();
-  return withInflightLimit(key, DEFAULT_MAX_INFLIGHT_PER_SOURCE, block);
+  return withInflightLimit(key, DEFAULT_MAX_INFLIGHT_PER_SOURCE, block, signal);
 }

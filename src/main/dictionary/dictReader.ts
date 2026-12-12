@@ -158,6 +158,17 @@ export class DictReader {
     return this.words.length;
   }
 
+  /** 关闭底层 .dict 句柄（词典被移除/根目录切换时调用）。 */
+  async dispose(): Promise<void> {
+    const body = this.body;
+    this.body = null;
+    try {
+      await body?.close?.();
+    } catch {
+      // ignore
+    }
+  }
+
   async read(entry: DictEntry): Promise<Buffer> {
     if (!this.body) throw new Error("dict body not loaded");
     return this.body.read(entry.offset, entry.size);

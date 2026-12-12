@@ -193,6 +193,31 @@ export class StarDictReader {
     return this.idxCount;
   }
 
+  /** 关闭文件句柄（词典被移除/根目录切换时调用）。 */
+  async dispose(): Promise<void> {
+    const body = this.body;
+    this.body = null;
+    const idxFh = this.idxFh;
+    this.idxFh = null;
+    const synFh = this.synFh;
+    this.synFh = null;
+    try {
+      await body?.close?.();
+    } catch {
+      // ignore
+    }
+    try {
+      await idxFh?.close();
+    } catch {
+      // ignore
+    }
+    try {
+      await synFh?.close();
+    } catch {
+      // ignore
+    }
+  }
+
   /** Whether sametypesequence is a supported single type. */
   isSupportedSametype(): boolean {
     const seq = this.ifo["sametypesequence"];

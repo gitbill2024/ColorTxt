@@ -90,6 +90,24 @@ const lineSpacingPath = resolve(
 ).replace(/\\/g, "/");
 
 /**
+ * Monaco 补丁靠精确字符串锚点命中；Monaco 升级后锚点变化会让补丁静默失效
+ * （表现为换行 / 段间距 / tooltip 行为悄悄退化）。
+ * 默认只在首次未命中时告警、不中断构建；设 `COLORTXT_PATCH_STRICT=1` 则直接抛错。
+ */
+const PATCH_STRICT = process.env.COLORTXT_PATCH_STRICT === "1";
+const reportedPatchMisses = new Set<string>();
+
+function reportPatchMiss(anchor: string): null {
+  if (!reportedPatchMisses.has(anchor)) {
+    reportedPatchMisses.add(anchor);
+    const message = `[monaco-patch] 未命中补丁锚点「${anchor}」：Monaco 源码可能已变化，对应补丁未生效`;
+    if (PATCH_STRICT) throw new Error(message);
+    console.warn(`\n${message}\n`);
+  }
+  return null;
+}
+
+/**
  * 段间距（物理行后常数 px，键 lineSpacingPx）：注入 LinesLayout 垂直累加 + ViewModel 桥接（仅 renderer）
  */
 function monacoLineSpacingPlugin() {
@@ -109,21 +127,21 @@ function monacoLineSpacingPlugin() {
           "return linesHeight + whitespacesHeight + this._paddingTop + this._paddingBottom;";
         const totalNext =
           "return linesHeight + whitespacesHeight + this._paddingTop + this._paddingBottom + lineSpacingTotalGaps(this);";
-        if (!patched.includes(totalNeedle)) return null;
+        if (!patched.includes(totalNeedle)) return reportPatchMiss("linesLayout.getTotalHeight");
         patched = patched.replace(totalNeedle, totalNext);
 
         const offsetNeedle =
           "return previousLinesHeight + previousWhitespacesHeight + this._paddingTop;\n    }\n    getLineHeightForLineNumber(lineNumber) {";
         const offsetNext =
           "return previousLinesHeight + previousWhitespacesHeight + this._paddingTop + lineSpacingGapsBeforeViewLine(this, lineNumber);\n    }\n    getLineHeightForLineNumber(lineNumber) {";
-        if (!patched.includes(offsetNeedle)) return null;
+        if (!patched.includes(offsetNeedle)) return reportPatchMiss("linesLayout.getVerticalOffsetForLineNumber");
         patched = patched.replace(offsetNeedle, offsetNext);
 
         const afterNeedle =
           "getVerticalOffsetAfterLineNumber(lineNumber, includeViewZones = false) {\n        lineNumber = lineNumber | 0;\n        const previousLinesHeight = this._lineHeightsManager.getAccumulatedLineHeightsIncludingLineNumber(lineNumber);\n        const previousWhitespacesHeight = this.getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber + (includeViewZones ? 1 : 0));\n        return previousLinesHeight + previousWhitespacesHeight + this._paddingTop;\n    }";
         const afterNext =
           "getVerticalOffsetAfterLineNumber(lineNumber, includeViewZones = false) {\n        lineNumber = lineNumber | 0;\n        const previousLinesHeight = this._lineHeightsManager.getAccumulatedLineHeightsIncludingLineNumber(lineNumber);\n        const previousWhitespacesHeight = this.getWhitespaceAccumulatedHeightBeforeLineNumber(lineNumber + (includeViewZones ? 1 : 0));\n        return previousLinesHeight + previousWhitespacesHeight + this._paddingTop + lineSpacingGapsBeforeViewLine(this, lineNumber) + lineSpacingGapAfterViewLine(this, lineNumber, this._lineCount);\n    }";
-        if (!patched.includes(afterNeedle)) return null;
+        if (!patched.includes(afterNeedle)) return reportPatchMiss("linesLayout.getVerticalOffsetAfterLineNumber");
         patched = patched.replace(afterNeedle, afterNext);
 
         // ViewZone / whitespace 绝对 top：须与 getLinesViewportData 一致（行后先段间距再 zone），
@@ -132,14 +150,14 @@ function monacoLineSpacingPlugin() {
           "return previousLinesHeight + previousWhitespacesHeight + this._paddingTop;\n    }\n    getWhitespaceIndexAtOrAfterVerticallOffset(verticalOffset) {";
         const wsOffsetNext =
           "return previousLinesHeight + previousWhitespacesHeight + this._paddingTop + lineSpacingGapsBeforeViewLine(this, afterLineNumber) + lineSpacingGapAfterViewLine(this, afterLineNumber, this._lineCount);\n    }\n    getWhitespaceIndexAtOrAfterVerticallOffset(verticalOffset) {";
-        if (!patched.includes(wsOffsetNeedle)) return null;
+        if (!patched.includes(wsOffsetNeedle)) return reportPatchMiss("linesLayout.getWhitespaceOffsetAfterLineNumber");
         patched = patched.replace(wsOffsetNeedle, wsOffsetNext);
 
         const viewportNeedle =
           "            // Count current line height in the vertical offsets\n            currentVerticalOffset += lineHeight;\n            linesOffsets[lineNumber - startLineNumber] = currentLineRelativeOffset;\n            // Next line starts immediately after this one\n            currentLineRelativeOffset += lineHeight;\n            while (currentWhitespaceAfterLineNumber === lineNumber) {";
         const viewportNext =
           "            // Count current line height in the vertical offsets\n            currentVerticalOffset += lineHeight;\n            linesOffsets[lineNumber - startLineNumber] = currentLineRelativeOffset;\n            // Next line starts immediately after this one\n            currentLineRelativeOffset += lineHeight;\n            {\n                const __lineSpacingGap = lineSpacingGapAfterViewLine(this, lineNumber, this._lineCount);\n                if (__lineSpacingGap) {\n                    currentVerticalOffset += __lineSpacingGap;\n                    currentLineRelativeOffset += __lineSpacingGap;\n                }\n            }\n            while (currentWhitespaceAfterLineNumber === lineNumber) {";
-        if (!patched.includes(viewportNeedle)) return null;
+        if (!patched.includes(viewportNeedle)) return reportPatchMiss("linesLayout.getLinesViewportData");
         patched = patched.replace(viewportNeedle, viewportNext);
 
         if (!patched.includes(lineSpacingPath)) {
@@ -150,7 +168,7 @@ function monacoLineSpacingPlugin() {
       if (norm.includes(viewModelImplPath)) {
         const needle =
           "        this.viewLayout = this._register(new ViewLayout(this._configuration, this.getLineCount(), this._getCustomLineHeights(), scheduleAtNextAnimationFrame));\n        this._register(this.viewLayout.onDidScroll((e) => {";
-        if (!code.includes(needle)) return null;
+        if (!code.includes(needle)) return reportPatchMiss("viewModelImpl.lineSpacingBridge");
         const injection = `        this.viewLayout = this._register(new ViewLayout(this._configuration, this.getLineCount(), this._getCustomLineHeights(), scheduleAtNextAnimationFrame));
         {
             const __linesLayout = this.viewLayout._linesLayout;
@@ -240,7 +258,7 @@ function monacoCjkWrapOptimizePlugin() {
             'this._createRequest("\\uff4d", 0 /* CharWidthRequestType.Regular */, all, null)',
             'this._createRequest("\u6C49", 0 /* CharWidthRequestType.Regular */, all, null)',
           );
-          return next2 === code ? null : { code: next2, map: null };
+          return next2 === code ? reportPatchMiss("fontMeasurements.fullwidthSample") : { code: next2, map: null };
         }
         return { code: next, map: null };
       }
@@ -264,7 +282,7 @@ function monacoCjkWrapOptimizePlugin() {
         patched = patched.replace(computeWidthNeedle, computeWidthReplacement);
         changed = true;
       }
-      if (!changed) return null;
+      if (!changed) return reportPatchMiss("monospaceLineBreaksComputer.computeCharWidth");
       if (!patched.includes(cjkWrapOptimizePath.replace(/\\/g, "/")) && !patched.includes(cjkWrapOptimizePath)) {
         patched = optimizeImport + patched;
       }

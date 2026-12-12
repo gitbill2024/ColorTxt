@@ -237,15 +237,26 @@ function tryBuildSignedContentRetryRequest(
   };
 }
 
-function resolveBinaryFetchHelperDir(): string {
-  const candidates = [
+function resolveBinaryFetchHelperDir(): string | null {
+  const candidates: string[] = [];
+  // 打包后：extraResources 把 helper 放在 resources/binary-fetch-helper
+  if (process.resourcesPath) {
+    candidates.push(path.join(process.resourcesPath, "binary-fetch-helper"));
+  }
+  candidates.push(
     path.join(app.getAppPath(), "scripts", "binary-fetch-helper"),
     path.join(process.cwd(), "scripts", "binary-fetch-helper"),
-  ];
+  );
   for (const dir of candidates) {
     if (fs.existsSync(path.join(dir, "package.json"))) return dir;
   }
-  return candidates[0]!;
+  return null;
+}
+
+/** 同步 HTTP 子进程超时；helper 自身还有 30s 的请求超时，这里是兜底。 */
+function syncHttpTimeoutMs(): number {
+  const raw = Number(process.env.COLORTXT_SYNC_HTTP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw >= 1000 ? raw : 90_000;
 }
 
 function chromiumChildEnv(): NodeJS.ProcessEnv {
@@ -261,13 +272,23 @@ function runChromiumHelperFetch(input: string): {
   error?: Error;
 } {
   const helperDir = resolveBinaryFetchHelperDir();
+  if (!helperDir) {
+    // 缺目录时若照旧 spawn，会拉起一个「找不到应用」的 Electron 进程，报错难懂且白等。
+    throw new Error(
+      "sync HTTP: binary-fetch-helper not found (expected resources/binary-fetch-helper)",
+    );
+  }
+  const start = performance.now();
   const r = spawnSync(process.execPath, [helperDir], {
     input: encodeFrame(input),
     maxBuffer: MAX_BYTES + 65536,
     env: chromiumChildEnv(),
     windowsHide: true,
-    timeout: 90_000,
+    timeout: syncHttpTimeoutMs(),
   });
+  if (process.env.COLORTXT_TRACE_SYNC_HTTP === "1") {
+    console.info("[bookSource] chromium sync wait", Math.round(performance.now() - start), "ms", r.status);
+  }
   return {
     status: r.status,
     stdout: r.stdout,
@@ -317,12 +338,17 @@ function runNodeUndiciFetch(input: string): {
       }
     });
   `;
+  const start = performance.now();
   const r = spawnSync(process.execPath, ["-e", script], {
     input,
     maxBuffer: MAX_BYTES + 4096,
     env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
     windowsHide: true,
+    timeout: syncHttpTimeoutMs(),
   });
+  if (process.env.COLORTXT_TRACE_SYNC_HTTP === "1") {
+    console.info("[bookSource] node sync wait", Math.round(performance.now() - start), "ms", r.status);
+  }
   return {
     status: r.status,
     stdout: r.stdout,
@@ -352,7 +378,8 @@ export function syncBookSourceHttpBody(
     const r = useChromium ? runChromiumHelperFetch(input) : runNodeUndiciFetch(input);
     if (r.error) throw r.error;
     const setCookies = parseSyncHttpMeta(r.stderr);
-    if (setCookies.length) {
+    // 对齐 Legado：未启用 CookieJar 的书源不写共享域库
+    if (setCookies.length && source?.enabledCookieJar) {
       for (const sc of setCookies) {
         setCookieFromResponse(request.url, sc);
       }

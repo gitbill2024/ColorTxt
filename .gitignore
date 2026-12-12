@@ -16,3 +16,5 @@ tmp-*.wav
 tmp-*.spx
 tmp-*.png
 /release-review/
+# 真实 Electron 启动回归（npm run test:app）的隔离 userData 与样本
+.app-smoke-tmp/

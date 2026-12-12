@@ -54,6 +54,7 @@ async function fetchJson(url: string): Promise<unknown | null> {
       method: "GET",
       timeoutMs: DICTIONARY_FETCH_TIMEOUT_MS,
       useCookieJar: false,
+      saveCookieJar: false,
     });
     if (res.statusCode < 200 || res.statusCode >= 300) return null;
     return JSON.parse(res.body) as unknown;

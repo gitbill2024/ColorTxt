@@ -52,7 +52,7 @@ const model = shallowRef<Monaco.editor.ITextModel | null>(null);
 let monacoApi: typeof Monaco | null = null;
 let baselineText = "";
 let closeConfirmPending = false;
-let creating = false;
+let mountVersion = 0;
 
 const ctxOpen = ref(false);
 const ctxX = ref(0);
@@ -196,6 +196,7 @@ function onCtxSelect(id: string) {
 }
 
 function disposeEditor() {
+  mountVersion++;
   editor.value?.dispose();
   editor.value = null;
   model.value?.dispose();
@@ -209,17 +210,16 @@ function restoreThemeAfterClose() {
 }
 
 async function mountEditor() {
-  if (creating || !open.value) return;
-  creating = true;
+  if (!open.value) return;
+  disposeEditor();
+  const version = mountVersion;
   try {
     await nextTick();
     const host = hostRef.value;
-    if (!host) return;
-
-    disposeEditor();
-
+    if (!host || version !== mountVersion || !open.value) return;
     ensureMonacoWorkerFallback();
     const monaco = await import("monaco-editor");
+    if (version !== mountVersion || !open.value || hostRef.value !== host || !host.isConnected) return;
     monacoApi = monaco;
 
     // 独立主题，勿 setTheme(vs) 以免冲掉阅读器 txtr-reader（背景/上色全局失效）
@@ -294,8 +294,12 @@ async function mountEditor() {
     });
 
     e.focus();
-  } finally {
-    creating = false;
+  } catch (error) {
+    if (version !== mountVersion) return;
+    disposeEditor();
+    restoreThemeAfterClose();
+    monacoApi = null;
+    throw error;
   }
 }
 

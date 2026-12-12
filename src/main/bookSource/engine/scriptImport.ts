@@ -21,7 +21,11 @@ function resolveBookSourceFilePath(relativePath: string): string {
   const normalized = relativePath.replace(/\\/g, "/").replace(/^\/+/, "");
   const root = bookSourceFilesRoot();
   const abs = path.resolve(root, normalized);
-  if (!abs.startsWith(root)) {
+  // startsWith(root) 会被同级目录（如 `files-backup/`）绕过，须用 relative 判断真实包含关系
+  const rel = path.relative(root, abs);
+  const escapes =
+    rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+  if (escapes) {
     throw new Error(`非法脚本路径: ${relativePath}`);
   }
   return abs;

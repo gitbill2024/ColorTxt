@@ -11,15 +11,22 @@ export async function fetchChapterPlainTextFromRenderer(
   if (webContents.isDestroyed()) return null;
   const replyChannel = `ai:chapter-plain-reply:${randomUUID()}`;
   return new Promise((resolve) => {
-    const timeout = setTimeout(() => resolve(null), 20_000);
-    ipcMain.once(replyChannel, (_evt, text: unknown) => {
+    function finish(value: string | null) {
       clearTimeout(timeout);
-      resolve(typeof text === "string" ? text : null);
+      ipcMain.removeAllListeners(replyChannel);
+      webContents.off("destroyed", cancel);
+      resolve(value);
+    }
+    const cancel = () => finish(null);
+    const timeout = setTimeout(cancel, 20_000);
+    webContents.once("destroyed", cancel);
+    ipcMain.once(replyChannel, (event, text: unknown) => {
+      finish(event.sender === webContents && typeof text === "string" ? text : null);
     });
-    webContents.send("ai:chapter-plain-request", {
-      replyChannel,
-      chapterIndex,
-      maxChars,
-    });
+    try {
+      webContents.send("ai:chapter-plain-request", { replyChannel, chapterIndex, maxChars });
+    } catch {
+      cancel();
+    }
   });
 }

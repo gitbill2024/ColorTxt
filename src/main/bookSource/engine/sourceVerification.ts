@@ -26,6 +26,7 @@ import {
   setLoginSessionAck,
 } from "../store/bookSourceStore";
 import { WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT } from "../../windowBounds";
+import { trustRendererWebContents } from "../../ipcSenderGuard";
 
 const FOOTER_PADDING = 10;
 /** 内边距 10px × 2 + 按钮行高约 32px */
@@ -271,13 +272,12 @@ export function hasActiveVerification(sourceKey?: string): boolean {
   return activeWindows.size > 0;
 }
 
-/** 取消搜索时关闭所有验证窗并 reject 等待中的 Promise */
-export function dismissAllActiveVerifications(): void {
-  for (const sourceKey of [...activeWindows.keys()]) {
-    settlePending(sourceKey, "", false);
-    settlePendingCode(sourceKey, "");
-    closeVerificationWindow(sourceKey);
-  }
+/** 仅结束本次搜索正在等待的书源验证。 */
+export function dismissSearchVerification(sourceKey: string): void {
+  if (!activeWindows.has(sourceKey)) return;
+  settlePending(sourceKey, "", false);
+  settlePendingCode(sourceKey, "");
+  closeVerificationWindow(sourceKey);
 }
 
 async function persistSessionCookies(
@@ -470,6 +470,9 @@ async function openVerificationWindowAsync(
       sandbox: false,
     },
   });
+  // 底栏只加载本文件内联生成的静态 HTML（无远程内容），「完成 / 取消 / 更多」靠它发 IPC；
+  // 其余 webContents（右侧 content 加载的第三方站点、后台 WebView）不经登记，IPC 一律被拦截。
+  trustRendererWebContents(footer.webContents, [VERIFICATION_ACTION_CHANNEL, VERIFICATION_TOOL_CHANNEL]);
   const content = new BrowserView({
     webPreferences: {
       nodeIntegration: false,
@@ -694,10 +697,16 @@ async function fetchCaptchaImageDataUrl(
   const buffer = Buffer.from(await res.arrayBuffer());
   const setCookie = res.headers.getSetCookie?.() ?? [];
   if (setCookie.length > 0) {
-    setCookieFromResponse(url, setCookie);
+    setCookieFromResponse(url, setCookie, {
+      allowWrite: Boolean(source?.enabledCookieJar),
+    });
   } else {
     const sc = res.headers.get("set-cookie");
-    if (sc) setCookieFromResponse(url, sc);
+    if (sc) {
+      setCookieFromResponse(url, sc, {
+        allowWrite: Boolean(source?.enabledCookieJar),
+      });
+    }
   }
   const contentType = res.headers.get("content-type") ?? "image/png";
   return `data:${contentType.split(";")[0]};base64,${buffer.toString("base64")}`;

@@ -20,6 +20,19 @@ type EmbedProgressCb = (done: number, total: number) => void;
 let worker: Worker | null = null;
 let loadedModelId: string | null = null;
 let requestCounter = 0;
+let generation = 0;
+let modelChanges = Promise.resolve();
+
+// load 和 clearCache 回包没有请求编号，同一时刻只允许一项模型变更。
+function changeModel(run: (epoch: number) => Promise<void>): Promise<void> {
+  const epoch = generation;
+  const task = modelChanges.then(() => {
+    if (epoch !== generation) throw new Error("Embedding worker disposed");
+    return run(epoch);
+  });
+  modelChanges = task.catch(() => undefined);
+  return task;
+}
 
 function workerScriptPath(): string {
   return fileURLToPath(
@@ -29,9 +42,17 @@ function workerScriptPath(): string {
 
 function getWorker(): Worker {
   if (!worker) {
-    worker = new Worker(workerScriptPath(), {
+    const current = new Worker(workerScriptPath(), {
       type: "module",
     } as import("node:worker_threads").WorkerOptions);
+    worker = current;
+    const reset = () => {
+      if (worker !== current) return;
+      worker = null;
+      loadedModelId = null;
+    };
+    current.once("error", reset);
+    current.once("exit", reset);
   }
   return worker;
 }
@@ -81,54 +102,83 @@ export async function isBuiltinModelDownloaded(
   }
 }
 
+type WorkerReply = {
+  type?: string;
+  requestId?: string;
+  progress?: number;
+  done?: number;
+  total?: number;
+  embeddings?: number[][];
+  error?: string;
+};
+
+function requestWorker(
+  w: Worker,
+  message: { type: "load" | "clearCache" | "embed"; requestId?: string; [key: string]: unknown },
+  progress?: (reply: WorkerReply) => void,
+  signal?: AbortSignal,
+): Promise<WorkerReply> {
+  return new Promise((resolve, reject) => {
+    function cleanup() {
+      w.off("message", onMessage);
+      w.off("error", fail);
+      w.off("exit", onExit);
+      signal?.removeEventListener("abort", cancel);
+    }
+    function fail(error: unknown) {
+      cleanup();
+      reject(error);
+    }
+    function onExit(code: number) {
+      fail(new Error("Embedding worker exited: " + code));
+    }
+    function cancel() {
+      fail(new DOMException("Aborted", "AbortError"));
+      if (worker === w) w.postMessage({ type: "embed:abort", requestId: message.requestId });
+    }
+    function onMessage(reply: WorkerReply) {
+      if (reply.requestId !== message.requestId) return;
+      if (worker !== w) return fail(new Error("Embedding worker disposed"));
+      if (reply.type === message.type + ":progress") progress?.(reply);
+      if (reply.type === message.type + ":error") fail(new Error(reply.error ?? message.type + " failed"));
+      if (reply.type === message.type + ":done") {
+        cleanup();
+        resolve(reply);
+      }
+    }
+    if (signal?.aborted) return fail(new DOMException("Aborted", "AbortError"));
+    w.on("message", onMessage);
+    w.once("error", fail);
+    w.once("exit", onExit);
+    signal?.addEventListener("abort", cancel, { once: true });
+    try {
+      w.postMessage(message);
+    } catch (error) {
+      fail(error);
+    }
+  });
+}
+
 export async function loadBuiltinEmbeddingModel(
   cfg: AIConfig,
   modelId: string,
   onProgress?: LoadProgressCb,
 ): Promise<void> {
   const id = modelId.trim();
-  if (!isBuiltinEmbeddingModel(id)) {
-    throw new Error(`未知内置模型: ${id}`);
-  }
-  if (loadedModelId === id) return;
-
-  const root = resolveBuiltinModelCacheRoot(cfg);
-  await mkdir(root, { recursive: true });
-  await mkdir(transformersCacheDirForModelRoot(root), { recursive: true });
-
-  const w = getWorker();
-  const payload = buildLoadPayload(cfg, id);
-
-  await new Promise<void>((resolve, reject) => {
-    const onMsg = (raw: unknown) => {
-      const m = raw as { type?: string; error?: string; progress?: number };
-      if (m.type === "load:progress" && typeof m.progress === "number") {
-        onProgress?.(m.progress);
-        return;
-      }
-      if (m.type === "load:done") {
-        w.off("message", onMsg);
-        w.off("error", onErr);
-        resolve();
-        return;
-      }
-      if (m.type === "load:error") {
-        w.off("message", onMsg);
-        w.off("error", onErr);
-        reject(new Error(m.error ?? "load failed"));
-      }
-    };
-    const onErr = (e: Error) => {
-      w.off("message", onMsg);
-      w.off("error", onErr);
-      reject(e);
-    };
-    w.on("message", onMsg);
-    w.on("error", onErr);
-    w.postMessage({ type: "load", ...payload });
+  if (!isBuiltinEmbeddingModel(id)) throw new Error("未知内置模型: " + id);
+  return changeModel(async epoch => {
+    if (loadedModelId === id) return;
+    const payload = buildLoadPayload(cfg, id);
+    await mkdir(payload.transformersCacheDir, { recursive: true });
+    if (generation !== epoch) throw new Error("Embedding worker disposed");
+    const w = getWorker();
+    loadedModelId = null;
+    await requestWorker(w, { type: "load", ...payload }, reply => {
+      if (typeof reply.progress === "number") onProgress?.(reply.progress);
+    });
+    if (worker !== w) throw new Error("Embedding worker disposed");
+    loadedModelId = id;
   });
-
-  loadedModelId = id;
 }
 
 export async function embedBuiltinTexts(
@@ -137,69 +187,23 @@ export async function embedBuiltinTexts(
   signal?: AbortSignal,
   onProgress?: EmbedProgressCb,
 ): Promise<number[][]> {
-  const modelId = cfg.embedding.builtinModel.trim();
-  if (!loadedModelId || loadedModelId !== modelId) {
+  if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+  if (!worker || !loadedModelId || loadedModelId !== cfg.embedding.builtinModel.trim()) {
     throw new Error("MODEL_NOT_LOADED");
   }
   if (texts.length === 0) return [];
-
-  const w = getWorker();
-  const requestId = `req-${++requestCounter}`;
-
-  const abortListener = () => {
-    w.postMessage({ type: "embed:abort", requestId });
-  };
-  signal?.addEventListener("abort", abortListener, { once: true });
-
-  try {
-    return await new Promise<number[][]>((resolve, reject) => {
-      const onMsg = (raw: unknown) => {
-        const m = raw as {
-          type?: string;
-          requestId?: string;
-          embeddings?: number[][];
-          error?: string;
-          done?: number;
-          total?: number;
-        };
-        if (m.requestId !== requestId) return;
-        if (m.type === "embed:progress") {
-          onProgress?.(m.done ?? 0, m.total ?? texts.length);
-          return;
-        }
-        if (m.type === "embed:done") {
-          w.off("message", onMsg);
-          w.off("error", onErr);
-          resolve(m.embeddings ?? []);
-          return;
-        }
-        if (m.type === "embed:error") {
-          w.off("message", onMsg);
-          w.off("error", onErr);
-          reject(new Error(m.error ?? "embed failed"));
-        }
-      };
-      const onErr = (e: Error) => {
-        w.off("message", onMsg);
-        w.off("error", onErr);
-        reject(e);
-      };
-      w.on("message", onMsg);
-      w.on("error", onErr);
-      w.postMessage({ type: "embed", requestId, texts });
-    });
-  } finally {
-    signal?.removeEventListener("abort", abortListener);
-  }
+  const requestId = "req-" + ++requestCounter;
+  const reply = await requestWorker(worker, { type: "embed", requestId, texts },
+    m => onProgress?.(m.done ?? 0, m.total ?? texts.length), signal);
+  return reply.embeddings ?? [];
 }
 
 export async function disposeLocalEmbeddingBackend(): Promise<void> {
+  generation++;
   loadedModelId = null;
-  if (!worker) return;
   const w = worker;
   worker = null;
-  w.postMessage({ type: "dispose" });
-  await w.terminate().catch(() => undefined);
+  if (w) await w.terminate();
 }
 
 export async function clearBuiltinModelCache(
@@ -207,38 +211,23 @@ export async function clearBuiltinModelCache(
   modelId: string,
 ): Promise<void> {
   const model = getBuiltinEmbeddingModel(modelId.trim());
-  if (!model) throw new Error(`未知内置模型: ${modelId}`);
-  const root = resolveBuiltinModelCacheRoot(cfg);
-  const cacheDir = transformersCacheDirForModelRoot(root);
-  if (loadedModelId === model.id) loadedModelId = null;
-  const w = getWorker();
-  await new Promise<void>((resolve, reject) => {
-    const onMsg = (raw: unknown) => {
-      const m = raw as { type?: string; error?: string };
-      if (m.type === "clearCache:done") {
-        w.off("message", onMsg);
-        w.off("error", onErr);
-        resolve();
-        return;
+  if (!model) throw new Error("未知内置模型: " + modelId);
+  const cacheDir = transformersCacheDirForModelRoot(resolveBuiltinModelCacheRoot(cfg));
+  return changeModel(async () => {
+    const w = getWorker();
+    loadedModelId = null;
+    try {
+      await requestWorker(w, {
+        type: "clearCache",
+        hfModelId: model.hfModelId,
+        transformersCacheDir: cacheDir,
+      });
+    } finally {
+      if (worker === w) {
+        worker = null;
+        await w.terminate();
       }
-      if (m.type === "clearCache:error") {
-        w.off("message", onMsg);
-        w.off("error", onErr);
-        reject(new Error(m.error ?? "clear failed"));
-      }
-    };
-    const onErr = (e: Error) => {
-      w.off("message", onMsg);
-      w.off("error", onErr);
-      reject(e);
-    };
-    w.on("message", onMsg);
-    w.on("error", onErr);
-    w.postMessage({
-      type: "clearCache",
-      hfModelId: model.hfModelId,
-      transformersCacheDir: cacheDir,
-    });
+    }
   });
 }
 

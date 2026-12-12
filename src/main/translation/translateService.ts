@@ -44,6 +44,7 @@ async function httpText(opts: {
     body: opts.body ?? null,
     timeoutMs: FETCH_TIMEOUT_MS,
     useCookieJar: false,
+    saveCookieJar: false,
   });
   return { status: res.statusCode, body: res.body };
 }

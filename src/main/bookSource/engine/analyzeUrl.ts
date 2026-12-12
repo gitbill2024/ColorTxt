@@ -696,16 +696,19 @@ export class AnalyzeUrl {
     return { method: "POST", postData: requestBody, headers };
   }
 
-  async getStrResponse(opts?: { skipRateLimit?: boolean }): Promise<StrResponse> {
+  async getStrResponse(opts?: { skipRateLimit?: boolean; signal?: AbortSignal }): Promise<StrResponse> {
     return withSourceRateLimit(
       this.source,
-      () => this.getStrResponseInner(),
+      () => this.getStrResponseInner(opts?.signal),
       opts?.skipRateLimit === true,
+      opts?.signal,
     );
   }
 
-  private async getStrResponseInner(): Promise<StrResponse> {
+  private async getStrResponseInner(signal?: AbortSignal): Promise<StrResponse> {
+    signal?.throwIfAborted();
     await this.ensureUrlReady();
+    signal?.throwIfAborted();
     if (this.url.startsWith("data:")) {
       if (this.body == null) {
         throw new Error(`无效 data URL（缺少正文）: ${this.url.slice(0, 96)}`);
@@ -726,6 +729,7 @@ export class AnalyzeUrl {
 
     if (useWebView && (this.method === "GET" || this.method === "POST")) {
       const webBody = await runBackstageWebView({
+        signal,
         url: this.url,
         // 无自定义 webJs 时取 outerHTML；延时由 backstageWebView 对齐 Legado：1000 + webViewDelayTime
         js: webJs,
@@ -743,6 +747,7 @@ export class AnalyzeUrl {
     }
 
     let res = await fetchStrResponse(this.url, {
+      signal,
       source: this.source,
       headers: { ...this.headerMap, ...this.urlFetchOptions.headers },
       method: this.method,
@@ -754,6 +759,7 @@ export class AnalyzeUrl {
       logs: this.host.logs,
       skipRateLimit: true,
     });
+    signal?.throwIfAborted();
     const bodyJs = this.urlFetchOptions.bodyJs?.trim();
     if (bodyJs) {
       const nextBody = await evalJsAsync(bodyJs, {
@@ -771,6 +777,7 @@ export class AnalyzeUrl {
     }
     if (webJs) {
       const webBody = await runBackstageWebView({
+        signal,
         html: res.body,
         url: res.url,
         js: webJs,
@@ -826,6 +833,7 @@ export async function fetchStrResponse(
     urlNoQuery?: string;
     host?: JsExtensionHost;
     logs?: string[];
+    signal?: AbortSignal;
     redirect?: RequestRedirect;
     skipRateLimit?: boolean;
     proxy?: string;
@@ -835,6 +843,7 @@ export async function fetchStrResponse(
     opts.source,
     () => fetchStrResponseInner(urlStr, opts),
     opts.skipRateLimit === true,
+    opts.signal,
   );
 }
 
@@ -850,6 +859,7 @@ async function fetchStrResponseInner(
     urlNoQuery?: string;
     host?: JsExtensionHost;
     logs?: string[];
+    signal?: AbortSignal;
     redirect?: RequestRedirect;
     proxy?: string;
   } = {},
@@ -899,7 +909,7 @@ async function fetchStrResponseInner(
       source: opts.source,
       host: opts.host,
     });
-    return au.getStrResponse({ skipRateLimit: true });
+    return au.getStrResponse({ skipRateLimit: true, signal: opts.signal });
   }
 
   if (!/^https?:\/\//i.test(urlNoQuery)) {
@@ -950,7 +960,10 @@ async function fetchStrResponseInner(
       charset,
       proxy,
       useCookieJar: false,
+      // 未启用 CookieJar 的书源不把响应 Set-Cookie 落到共享域库（对齐 Legado 不挂 jar）
+      saveCookieJar: Boolean(opts.source?.enabledCookieJar),
       redirect: opts.redirect,
+      signal: opts.signal,
       timeoutMs: 15_000,
     });
     if (!netRes.body.trim() && hasGorgonHeader(headers)) {

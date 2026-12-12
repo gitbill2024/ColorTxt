@@ -302,10 +302,10 @@ export function useBookSourceSearch() {
 
     unsub?.();
     unsub = null;
-    if (searchId) {
-      await window.colorTxt.bookSourceSearchCancel(searchId);
-      searchId = "";
-    }
+    const previousId = searchId;
+    searchId = "";
+    if (previousId) await window.colorTxt.bookSourceSearchCancel(previousId);
+    if (seq !== searchSeq) return;
 
     const eligible = await countEligibleSearchSources(options);
     if (seq !== searchSeq) return;
@@ -339,7 +339,10 @@ export function useBookSourceSearch() {
         : undefined;
 
     const r = await window.colorTxt.bookSourceSearch(k, searchOptions);
-    if (seq !== searchSeq) return;
+    if (seq !== searchSeq) {
+      if (r.searchId) await window.colorTxt.bookSourceSearchCancel(r.searchId);
+      return;
+    }
 
     const currentSearchId = r.searchId;
     if (!currentSearchId) {
@@ -398,7 +401,9 @@ export function useBookSourceSearch() {
     loadingMore.value = true;
     searchPage.value += 1;
     progress.value = { completed: 0, total: 0 };
-    const r = await window.colorTxt.bookSourceSearchLoadMore(searchId);
+    const currentId = searchId;
+    const r = await window.colorTxt.bookSourceSearchLoadMore(currentId);
+    if (currentId !== searchId) return;
     if (!r.ok) {
       loadingMore.value = false;
       searchPage.value = Math.max(1, searchPage.value - 1);
@@ -409,12 +414,13 @@ export function useBookSourceSearch() {
     searchSeq += 1;
     unsub?.();
     unsub = null;
-    if (searchId) {
-      await window.colorTxt.bookSourceSearchCancel(searchId);
-      searchId = "";
-    }
+    const previousId = searchId;
+    searchId = "";
     searching.value = false;
+    loadingMore.value = false;
+    searchHasMore.value = false;
     searchPhase.value = "stopped";
+    if (previousId) await window.colorTxt.bookSourceSearchCancel(previousId);
   }
 
   /** 无启用源时的短路「已搜索」态：有源可用后清回未搜索空状态 */
@@ -431,6 +437,7 @@ export function useBookSourceSearch() {
   }
 
   onBeforeUnmount(() => {
+    searchSeq++;
     unsub?.();
     if (searchId) void window.colorTxt.bookSourceSearchCancel(searchId);
   });

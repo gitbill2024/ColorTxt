@@ -225,6 +225,7 @@ export function registerBookSourceIpcHandlers(): void {
         ...(excludeSourceUrls?.length ? { excludeSourceUrls } : {}),
         ...(precisionSearch ? { precisionSearch: true } : {}),
       },
+      wc,
     );
     return { searchId };
   });

@@ -1,3 +1,4 @@
+import type { WebContents } from "electron";
 import { randomUUID } from "node:crypto";
 
 import type {
@@ -8,7 +9,7 @@ import type {
 import { isTextBookSource } from "@shared/bookSource/types";
 import { isFanqieSource } from "@shared/fanqie/types";
 
-import { searchMatchTier, searchResultRelevance } from "@shared/bookSource/url";
+import { searchMatchTier, type SearchMatchTier } from "@shared/bookSource/url";
 
 import { searchBook } from "./engine/webBook";
 import { fanqieSearchHasMore } from "../fanqie/service";
@@ -19,7 +20,7 @@ import {
 } from "./store/bookSourceStore";
 import {
   hasActiveVerification,
-  dismissAllActiveVerifications,
+  dismissSearchVerification,
 } from "./engine/sourceVerification";
 
 const SOURCE_TIMEOUT_MS = 30_000;
@@ -27,46 +28,36 @@ const SOURCE_TIMEOUT_MS = 30_000;
 /** 弹出验证窗口后延长等待（用户手动登录/过验证码） */
 const SOURCE_TIMEOUT_VERIFY_MS = 600_000;
 
-function raceSearchWithTimeout(
+async function raceSearchWithTimeout(
   sourceUrl: string,
-  searchPromise: Promise<SearchBookItem[]>,
+  controller: AbortController,
+  search: () => Promise<SearchBookItem[]>,
 ): Promise<SearchBookItem[]> {
-  return new Promise((resolve, reject) => {
-    let settled = false;
-    let deadline = Date.now() + SOURCE_TIMEOUT_MS;
-    let verifyDeadlineExtended = false;
-
-    const schedule = () => {
-      if (settled) return;
-      if (!verifyDeadlineExtended && hasActiveVerification(sourceUrl)) {
-        verifyDeadlineExtended = true;
-        deadline = Date.now() + SOURCE_TIMEOUT_VERIFY_MS;
-      }
-      const remain = deadline - Date.now();
-      if (remain <= 0) {
-        settled = true;
-        reject(new Error("超时"));
-        return;
-      }
-      setTimeout(schedule, Math.min(remain, 800));
-    };
-
-    schedule();
-    void searchPromise.then(
-      (v) => {
-        if (!settled) {
-          settled = true;
-          resolve(v);
-        }
-      },
-      (e) => {
-        if (!settled) {
-          settled = true;
-          reject(e);
-        }
-      },
-    );
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let deadline = Date.now() + SOURCE_TIMEOUT_MS;
+  let extended = false;
+  const check = () => {
+    if (!extended && hasActiveVerification(sourceUrl)) {
+      extended = true;
+      deadline = Date.now() + SOURCE_TIMEOUT_VERIFY_MS;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) controller.abort(new Error("超时"));
+    else timer = setTimeout(check, Math.min(remaining, 800));
+  };
+  let cancel: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener("abort", cancel, { once: true });
   });
+  try {
+    check();
+    return await Promise.race([search(), cancelled]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", cancel!);
+  }
 }
 
 const SOURCE_CONCURRENCY = 4;
@@ -130,7 +121,10 @@ type SearchSession = {
   key: string;
   precisionSearch: boolean;
   sources: BookSourceRecord[];
-  results: SearchBookItem[];
+  results: Record<SearchMatchTier, SearchBookItem[]>;
+  sentCount: number;
+  active: Map<string, AbortController>;
+  detach?: () => void;
   resultIds: Set<string>;
   sourceStates: Map<string, SourceSearchState>;
   lastResultEmit: number;
@@ -184,18 +178,16 @@ async function initSourceState(
 }
 
 function emitSortedResults(session: SearchSession, force = false): void {
-  if (session.results.length === 0) return;
+  if (session.cancelled || session.sentCount === session.resultIds.size) return;
 
   const now = Date.now();
   if (!force && now - session.lastResultEmit < RESULT_EMIT_INTERVAL_MS) return;
 
   session.lastResultEmit = now;
 
-  const items = [...session.results].sort(
-    (a, b) =>
-      searchResultRelevance(b.name, b.author, session.key) -
-      searchResultRelevance(a.name, b.author, session.key),
-  );
+  const { exact, contains, other } = session.results;
+  const items = exact.concat(contains, other);
+  session.sentCount = items.length;
 
   session.emit({
     searchId: session.id,
@@ -211,7 +203,7 @@ function appendItems(session: SearchSession, items: SearchBookItem[]): void {
     if (session.precisionSearch && tier === "other") continue;
     if (session.resultIds.has(item.id)) continue;
     session.resultIds.add(item.id);
-    session.results.push(item);
+    session.results[tier].push(item);
   }
   emitSortedResults(session, false);
 }
@@ -222,15 +214,24 @@ async function searchOneSource(
   page: number,
 ): Promise<{ items: SearchBookItem[]; logs: string[]; failed: boolean; error?: string }> {
   const logs: string[] = [];
+  const controller = new AbortController();
+  session.active.set(source.bookSourceUrl, controller);
+  const start = performance.now();
   try {
     const items = await raceSearchWithTimeout(
       source.bookSourceUrl,
-      searchBook(source, session.key, page, logs),
+      controller,
+      () => searchBook(source, session.key, page, logs, controller.signal),
     );
     return { items, logs, failed: false };
   } catch (e) {
     const error = e instanceof Error ? e.message : String(e);
     return { items: [], logs, failed: true, error };
+  } finally {
+    session.active.delete(source.bookSourceUrl);
+    if (process.env.COLORTXT_TRACE_SYNC_HTTP === "1") {
+      console.info("[bookSource] search ms", Math.round(performance.now() - start), "page", page, "aborted", controller.signal.aborted);
+    }
   }
 }
 
@@ -261,6 +262,7 @@ async function runInitialSearch(
           await initSourceState(session, source, items.length, failed);
         }
 
+        if (session.cancelled) return;
         const summary = failed
           ? `[${source.bookSourceName}] 搜索失败${error ? `: ${error}` : ""}`
           : `[${source.bookSourceName}] ${items.length} 条结果`;
@@ -285,9 +287,9 @@ async function runInitialSearch(
 
   await Promise.all(workers);
 
-  if (!session.cancelled) {
-    emitSortedResults(session, true);
-  }
+  if (session.cancelled) return;
+  emitSortedResults(session, true);
+  if (!sessionHasMore(session)) releaseSession(session);
   session.emit({
     searchId,
     type: "done",
@@ -341,6 +343,7 @@ async function runLoadMore(session: SearchSession): Promise<void> {
           ? await fanqieSearchHasMore(session.key, page)
           : newCount > 0);
 
+        if (session.cancelled) return;
         completed += 1;
         session.emit({ searchId, type: "progress", completed, total });
       }
@@ -348,7 +351,8 @@ async function runLoadMore(session: SearchSession): Promise<void> {
   );
 
   await Promise.all(workers);
-
+  if (session.cancelled) return;
+  if (!sessionHasMore(session)) releaseSession(session);
   emitSortedResults(session, true);
   session.loadingMore = false;
   session.emit({
@@ -358,12 +362,22 @@ async function runLoadMore(session: SearchSession): Promise<void> {
   });
 }
 
+function releaseSession(session: SearchSession) {
+  sessions.delete(session.id);
+  session.detach?.();
+}
+
 export function cancelSearch(searchId: string): void {
   const s = sessions.get(searchId);
   if (s) {
     s.cancelled = true;
-    dismissAllActiveVerifications();
-    sessions.delete(searchId);
+    releaseSession(s);
+    for (const [url, controller] of s.active) {
+      controller.abort();
+      if (![...sessions.values()].some(other => other.active.has(url))) {
+        dismissSearchVerification(url);
+      }
+    }
   }
 }
 
@@ -371,6 +385,7 @@ export function startSearch(
   key: string,
   emit: (ev: BookSourceSearchEvent) => void,
   options?: SearchOptions,
+  owner?: WebContents,
 ): string {
   const searchId = randomUUID();
   const session: SearchSession = {
@@ -381,16 +396,23 @@ export function startSearch(
     key,
     precisionSearch: options?.precisionSearch ?? DEFAULT_PRECISION_SEARCH,
     sources: [],
-    results: [],
+    results: { exact: [], contains: [], other: [] },
+    sentCount: 0,
+    active: new Map(),
     resultIds: new Set(),
     sourceStates: new Map(),
     lastResultEmit: 0,
   };
 
   sessions.set(searchId, session);
+  if (owner) {
+    const close = () => cancelSearch(searchId);
+    owner.once("destroyed", close);
+    session.detach = () => owner.off("destroyed", close);
+  }
 
   setImmediate(() => {
-    void runInitialSearch(session, options);
+    if (!session.cancelled) void runInitialSearch(session, options);
   });
 
   return searchId;

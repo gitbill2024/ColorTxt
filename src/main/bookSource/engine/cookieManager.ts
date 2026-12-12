@@ -91,7 +91,29 @@ export function cookieHeaderForUrl(url: string): string {
   }
 }
 
-export function setCookieFromResponse(url: string, setCookie: string | string[]): void {
+/**
+ * 是否允许读写 CookieJar。对齐 Legado：`enabledCookieJar` 关闭的书源不挂 CookieJar，
+ * 响应里的 Set-Cookie 也不应落到共享域库里。
+ *
+ * 该开关是**跨书源**的隔离边界：Cookie 按可注册域（eTLD+1）归档，同域书源天然共享。
+ * 若关掉 CookieJar 的源仍写库，它就把自己的会话 Cookie 注入到了同域其它书源的登录态里。
+ */
+export function isSourceCookieJarEnabled(
+  source?: { enabledCookieJar?: boolean } | null,
+): boolean {
+  return Boolean(source?.enabledCookieJar);
+}
+
+/**
+ * @param opts.allowWrite 传 false 时不写入（用于未启用 CookieJar 的书源 / 非书源请求）。
+ *   默认写入，保持既有调用方行为不变。
+ */
+export function setCookieFromResponse(
+  url: string,
+  setCookie: string | string[],
+  opts?: { allowWrite?: boolean },
+): void {
+  if (opts?.allowWrite === false) return;
   const storeDomain = getCookieStoreDomain(url);
   const jar = loadJar(storeDomain);
   const headers = Array.isArray(setCookie) ? setCookie : [setCookie];

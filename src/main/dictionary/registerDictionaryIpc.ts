@@ -15,7 +15,7 @@ import {
 } from "@shared/dictionaryTypes";
 import { importDictionaryBundles } from "./importBundles";
 import {
-  dropDictionaryCaches,
+  closeDictionaryCaches,
   lookup,
   syncDictionariesRoot,
 } from "./dictionaryService";
@@ -111,8 +111,9 @@ export function registerDictionaryIpcHandlers(): void {
       try {
         const root = syncDictionariesRoot(req.localCacheDir);
         const dir = path.join(root, bundleDir);
+        // 先释放句柄再删目录：Windows 上打开的文件无法直接删除。
+        await closeDictionaryCaches(id);
         await rm(dir, { recursive: true, force: true });
-        dropDictionaryCaches(id);
         clearMdictCache();
         return { ok: true };
       } catch (e) {

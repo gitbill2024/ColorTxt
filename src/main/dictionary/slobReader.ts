@@ -345,6 +345,17 @@ export class SlobReader {
     const blob = await this.readBlob(ref);
     return utf8.decode(blob.data);
   }
+
+  /** 关闭文件句柄（词典被移除/根目录切换时调用）。 */
+  async dispose(): Promise<void> {
+    const fh = this.fh;
+    this.fh = null;
+    try {
+      await fh?.close();
+    } catch {
+      // ignore
+    }
+  }
 }
 
 /** Probe compression before import; non-zlib => unsupported. */
