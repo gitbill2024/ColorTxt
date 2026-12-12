@@ -1026,7 +1026,7 @@ function onReaderEditModelContentChange() {
   emitProbeLine(false);
 }
 
-/** 以 Monaco 当前全文为「未修改」基线（须在 setValue / 视口恢复之后调用） */
+/** 以 Monaco 当前全文为「未修改」基线，初次载入时不要等异步定位。 */
 function sealReaderEditBaseline() {
   const m = model.value;
   if (!m) return;
@@ -1054,13 +1054,14 @@ function applyReaderMonacoModeOptions(editMode: boolean) {
   syncReadingRulerEditorClass();
 }
 
-async function loadReaderEditFromDisk() {
+async function loadReaderEditFromDisk(isCurrent: () => boolean) {
   const p = props.physicalReaderPath?.trim();
   if (!p || !window.colorTxt?.readWholeTextFile) return;
   const r = await window.colorTxt.readWholeTextFile(p);
+  if (!isCurrent()) return;
   if (!r.ok) {
     await appAlert(r.message);
-    emit("readerEditLoadFailed");
+    if (isCurrent()) emit("readerEditLoadFailed");
     return;
   }
   const m = model.value;
@@ -1081,6 +1082,8 @@ async function loadReaderEditFromDisk() {
     })();
   disposeEbookInternalLinks();
   await applyEmbeddedImageAnchors(null);
+  const active = () => isCurrent() && editor.value === e && model.value === m;
+  if (!active()) return;
   readerEditSuppressDirty = true;
   m.setValue(r.text);
   readerEditLoadedPhysicalKey = p;
@@ -1089,17 +1092,28 @@ async function loadReaderEditFromDisk() {
   readerEditContentDisposable = m.onDidChangeContent(() => {
     onReaderEditModelContentChange();
   });
-  const emitReaderEditLoadedAfterViewport = () => {
-    sealReaderEditBaseline();
-    readerEditSuppressDirty = false;
-    emit("readerEditLoaded", { encoding: r.encoding });
-    void nextTick(() => emitReaderEditCursorStatus());
-  };
+  sealReaderEditBaseline();
+  readerEditSuppressDirty = false;
+
+  // 初始定位跨越数帧。即使点击的是原位置，也要尊重用户已做出的选择。
+  const version = m.getVersionId();
+  let interrupted = false;
+  const interrupt = () => { interrupted = true; };
+  const listeners = [
+    e.onMouseDown(interrupt),
+    e.onKeyDown(interrupt),
+    e.onDidChangeCursorSelection(interrupt),
+  ];
+  const canRestore = () => active() && !interrupted && m.getVersionId() === version;
 
   requestAnimationFrame(() => {
     requestAnimationFrame(() => {
-      void restoreViewportToRestoreAnchor(restoreAnchor).then(() => {
-        emitReaderEditLoadedAfterViewport();
+      void restoreViewportToRestoreAnchor(restoreAnchor, undefined, canRestore).then(() => {
+        if (!active()) return;
+        emit("readerEditLoaded", { encoding: r.encoding });
+        void nextTick(() => { if (active()) emitReaderEditCursorStatus(); });
+      }).finally(() => {
+        for (const listener of listeners) listener.dispose();
       });
     });
   });
@@ -1256,6 +1270,7 @@ function captureViewportRestoreAnchor(opts?: {
 function restoreViewportToRestoreAnchor(
   anchor: ReaderViewportRestoreAnchor,
   displayLineToPhysicalLine?: readonly number[],
+  canRestore?: () => boolean,
 ): Promise<void> {
   const e = editor.value;
   const m = model.value;
@@ -1264,6 +1279,7 @@ function restoreViewportToRestoreAnchor(
   return new Promise((resolve) => {
     requestAnimationFrame(() => {
       requestAnimationFrame(() => {
+        if (canRestore && !canRestore()) return resolve();
         beginProgrammaticScroll();
         const scrollTop = computeScrollTopForReaderViewportRestoreAnchor(
           e,
@@ -5088,7 +5104,7 @@ watch(
 
 watch(
   () => [props.readerEditMode, props.physicalReaderPath] as const,
-  async ([edit, physRaw]) => {
+  async ([edit, physRaw], _previous, onCleanup) => {
     const phys = physRaw?.trim() ?? "";
     if (!edit) {
       teardownReaderEditContentListener();
@@ -5098,7 +5114,11 @@ watch(
     }
     // 有磁盘路径：优先整文件载入（主阅读器）；无路径：对内存正文进入编辑（找书章节缓存）
     if (phys && readerEditLoadedPhysicalKey !== phys) {
-      await loadReaderEditFromDisk();
+      let cancelled = false;
+      onCleanup(() => { cancelled = true; });
+      await loadReaderEditFromDisk(() =>
+        !cancelled && props.readerEditMode && props.physicalReaderPath?.trim() === phys,
+      );
       return;
     }
     if (!phys) readerEditLoadedPhysicalKey = "";
