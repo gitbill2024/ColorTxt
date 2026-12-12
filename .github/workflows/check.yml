@@ -1,0 +1,43 @@
+name: Check
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+# 同一分支的 push 与 pull_request 会同时触发同一套检查，同组只保留最新一次
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      COLORTXT_PATCH_STRICT: "1"
+      ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .node-version
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Reader window smoke test
+        run: xvfb-run -a node scripts/reader-window-test.cjs
+      # npm ci 已通过 postinstall 执行原生重建。
+      - run: npx electron-vite build
+      - name: App smoke test
+        env:
+          FULL: ${{ github.event_name == 'workflow_dispatch' || github.ref_name == github.event.repository.default_branch }}
+        run: |
+          if [ "$FULL" = true ]; then
+            node scripts/sync-blocking-measure.cjs --prototype
+            xvfb-run -a npx electron scripts/native-abi-check.cjs
+            xvfb-run -a node scripts/app-smoke-test.cjs
+          else
+            xvfb-run -a node scripts/app-smoke-test.cjs --fast
+          fi
