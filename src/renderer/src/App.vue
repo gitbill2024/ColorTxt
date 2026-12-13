@@ -58,7 +58,7 @@ import type { DictionarySettings } from "@shared/dictionaryTypes";
 import type { WebSearchSettings } from "@shared/webSearchTypes";
 import type { TranslationSettings } from "@shared/translationTypes";
 import type { AiCustomSkill, AiSkillUserOverride } from "@shared/aiSkills";
-import type { ColorTxtShowMessageBoxOptions } from "@shared/colorTxtShowMessageBox";
+import { readerEditDiscardUnsavedMessageBox } from "@shared/colorTxtShowMessageBox";
 import type {
   CharacterBookStylePersisted,
   CharacterRosterEntry,
@@ -1113,16 +1113,15 @@ async function saveReaderBufferWithIpcEncoding(
   }
 }
 
-/** 切书、关文件、编辑↔只读、关窗、退出应用等场景共用 */
-const readerEditDiscardUnsavedMessageBox: ColorTxtShowMessageBoxOptions = {
-  type: "warning",
-  title: "修改未保存",
-  buttons: ["取消", "确定"],
-  defaultId: 0,
-  cancelId: 0,
-  message: "当前文件已修改但尚未保存，确定要放弃这些改动吗？",
-  noLink: true,
-};
+const hasUnsavedReaderEdit = computed(() => readerEditMode.value && readerEditorDirty.value);
+watch(hasUnsavedReaderEdit, dirty => window.colorTxt.setReaderEditDirty(dirty), { flush: "sync" });
+
+// window.close() 可直接进入卸载阶段。交由主进程处理 will-prevent-unload。
+function guardReaderUnload(event: BeforeUnloadEvent) {
+  if (hasUnsavedReaderEdit.value) event.preventDefault();
+}
+onMounted(() => window.addEventListener("beforeunload", guardReaderUnload));
+onBeforeUnmount(() => window.removeEventListener("beforeunload", guardReaderUnload));
 
 async function confirmReaderEditDiscardUnsaved(): Promise<boolean> {
   if (!window.colorTxt?.showMessageBox) return false;
@@ -1197,7 +1196,10 @@ const persistence = useAppPersistence({
   readerRef,
   stream,
   lastProbeLine,
+  viewportTopLine,
   viewportEndLine,
+  readerEditMode,
+  suppressViewportProgressUpdates,
   txtFiles,
   currentFile,
   readingProgressSynced,
@@ -3345,12 +3347,7 @@ function onWebDavConfigDownloaded() {
 }
 
 function quitApp() {
-  void (async () => {
-    if (readerEditMode.value && readerEditorDirty.value) {
-      if (!(await confirmReaderEditDiscardUnsaved())) return;
-    }
-    window.colorTxt.quitApp();
-  })();
+  window.colorTxt.quitApp();
 }
 
 function applyReaderAppearanceFromSettings() {

@@ -37,10 +37,7 @@ import {
 } from "./dialogInvoke";
 import type { CreateMainWindow } from "./windowFactory";
 import { registerLocalFileForColortxtUrl } from "./colortxtLocalProtocol";
-import {
-  markAppQuittingForClose,
-  registerWindowCloseGuardIpc,
-} from "./windowCloseGuard";
+import { registerWindowCloseGuardIpc } from "./windowCloseGuard";
 import {
   getToggleVisibilityShortcut,
   resumeGlobalShortcutsAfterRecording,
@@ -241,6 +238,17 @@ export function registerMainIpcHandlers(
   options: RegisterMainIpcHandlersOptions,
 ) {
   registerWindowCloseGuardIpc();
+  // 合并同一会话的连续修改，给 Chromium 留出接收 DOMStorage 更新的时间。
+  const pendingStorageFlush = new WeakSet<Electron.Session>();
+  ipcMain.on("storage:flush", ({ sender }) => {
+    const session = sender.session;
+    if (pendingStorageFlush.has(session)) return;
+    pendingStorageFlush.add(session);
+    setTimeout(() => {
+      pendingStorageFlush.delete(session);
+      session.flushStorageData();
+    }, 150);
+  });
   const {
     createWindow,
     shouldRestoreSessionByWindowId,
@@ -318,7 +326,6 @@ export function registerMainIpcHandlers(
   );
 
   ipcMain.on("app:quit", () => {
-    markAppQuittingForClose();
     app.quit();
   });
 

@@ -23,3 +23,13 @@ export type ColorTxtShowMessageBoxResult = {
   response: number;
   checkboxChecked: boolean;
 };
+
+export const readerEditDiscardUnsavedMessageBox = {
+  type: "warning",
+  title: "修改未保存",
+  buttons: ["取消", "确定"],
+  defaultId: 0,
+  cancelId: 0,
+  message: "当前文件已修改但尚未保存，确定要放弃这些改动吗？",
+  noLink: true,
+} satisfies ColorTxtShowMessageBoxOptions;

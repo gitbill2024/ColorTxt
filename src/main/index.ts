@@ -5,7 +5,7 @@ import { registerMainIpcHandlers } from "./ipcHandlers";
 import { setupLaunchTxtHandlers } from "./launchTxtHandlers";
 import { registerGlobalShortcuts, unregisterGlobalShortcuts } from "./globalShortcuts";
 import { registerUpdaterIpc, setupAutoUpdater } from "./updater";
-import { markAppQuittingForClose } from "./windowCloseGuard";
+import { confirmReaderWindowsBeforeQuit } from "./windowCloseGuard";
 import { createMainWindowFactory } from "./windowFactory";
 import {
   argvHasFindBookFlag,
@@ -123,7 +123,11 @@ app.whenReady().then(async () => {
   });
 });
 
-app.on("before-quit", () => {
+app.prependListener("before-quit", (event: Electron.Event) => {
+  if (!confirmReaderWindowsBeforeQuit()) {
+    event.preventDefault();
+    return;
+  }
   destroyStealthReaderWindow();
   destroyEyedropperOverlays();
   destroyAllBackstageWebViews();
@@ -145,7 +149,5 @@ app.on("window-all-closed", () => {
   destroyStealthReaderWindow();
   destroyEyedropperOverlays();
   destroyAllBackstageWebViews();
-  // 末窗关闭后须再次 quit；macOS 上 Cmd+Q 首次 quit 常被关窗拦截 cancel，靠此路径收尾
-  markAppQuittingForClose();
   app.quit();
 });

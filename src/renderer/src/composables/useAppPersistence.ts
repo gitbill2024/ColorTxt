@@ -3,6 +3,7 @@ import {
   shallowRef,
   watch,
   triggerRef,
+  onScopeDispose,
   nextTick,
   type Ref,
   type ShallowRef,
@@ -233,13 +234,18 @@ async function resolveDefaultEbookConvertOutputDir(): Promise<string> {
 
 type StreamApi = {
   viewportDisplayLineToPhysicalLine: (displayLine: number) => number;
+  calcProgressPercentByViewportDisplay: (top: number, bottom: number) => number | undefined;
+  getSessionId: () => number;
 };
 
 export function useAppPersistence(deps: {
   readerRef: Ref<InstanceType<typeof ReaderMain> | null>;
   stream: StreamApi;
   lastProbeLine: Ref<number>;
+  viewportTopLine: Ref<number>;
   viewportEndLine: Ref<number>;
+  readerEditMode: Ref<boolean>;
+  suppressViewportProgressUpdates: Ref<boolean>;
   txtFiles: Ref<TxtFileItem[]>;
   currentFile: Ref<string | null>;
   /**
@@ -592,6 +598,9 @@ export function useAppPersistence(deps: {
       if (k) keys.add(k);
     }
     if (keys.size === 0) return;
+    if (deps.currentFile.value && keys.has(normalizeFileMetaPathKey(deps.currentFile.value))) {
+      cancelProgressSave();
+    }
 
     deps.fileMetaRecords.value = deps.fileMetaRecords.value.filter(
       (m) => !keys.has(normalizeFileMetaPathKey(m.path)),
@@ -1019,6 +1028,7 @@ export function useAppPersistence(deps: {
       noLink: true,
     });
     if (r.response !== 1) return;
+    cancelProgressSave();
     deps.recentFiles.value = [];
     persistRecentFiles();
   }
@@ -1703,6 +1713,7 @@ export function useAppPersistence(deps: {
         persistKey,
         next as PersistedSettingsData,
       );
+      window.colorTxt.flushStorage();
     } finally {
       // watch(voiceRead*) 在当前 tick 结束后触发，延后清标志避免再入死循环
       void nextTick(() => {
@@ -1745,7 +1756,7 @@ export function useAppPersistence(deps: {
     });
   }
 
-  /** 仅写入 colorTxt.session（窗口卸载前调用；与文件列表、meta、recent 解耦） */
+  /** 仅写入 colorTxt.session，与文件列表、meta、recent 解耦 */
   function persistReadingSessionSnapshot() {
     const viewportTopDisplayLine =
       deps.readerRef.value?.getViewportTopLine?.() ?? deps.lastProbeLine.value;
@@ -1762,6 +1773,43 @@ export function useAppPersistence(deps: {
       viewportBottomLine: restoreOnStartup ? physicalBottomLine : 1,
     });
   }
+
+  // 按第一次视口变化计时，连续阅读也能定期保存。回调时重新取最终位置。
+  let progressTimer: ReturnType<typeof setTimeout> | undefined;
+  function cancelProgressSave() {
+    clearTimeout(progressTimer);
+    progressTimer = undefined;
+  }
+  onScopeDispose(cancelProgressSave);
+  watch([deps.currentFile, deps.readingProgressSynced, deps.readerEditMode],
+    cancelProgressSave, { flush: "sync" });
+
+  function canSaveProgress() {
+    return deps.readingProgressSynced.value && !deps.readerEditMode.value &&
+      !deps.suppressViewportProgressUpdates.value && deps.readerRef.value != null;
+  }
+  watch([deps.viewportTopLine, deps.viewportEndLine], () => {
+    const path = deps.currentFile.value;
+    if (!path || progressTimer !== undefined || !canSaveProgress()) return;
+    const session = deps.stream.getSessionId();
+    progressTimer = setTimeout(() => {
+      progressTimer = undefined;
+      if (!canSaveProgress() || deps.currentFile.value !== path ||
+          deps.stream.getSessionId() !== session ||
+          sessionStorage.getItem(skipUnloadPersistenceSessionKey) === "1") return;
+      const progress = deps.stream.calcProgressPercentByViewportDisplay(
+        deps.viewportTopLine.value, deps.viewportEndLine.value,
+      );
+      if (progress === undefined) return;
+      touchRecentFile(path, false, { updateMeta: false, progress });
+      persistFileMetaImmediate();
+      // 多窗共用启动会话，后台窗口不覆盖当前窗口的启动位置。
+      if (deps.restoreSessionOnStartup.value && document.hasFocus()) {
+        persistReadingSessionSnapshot();
+      }
+      window.colorTxt.flushStorage();
+    }, 5000);
+  });
 
   /** 窗口关闭/隐藏前：会话快照 + 文件列表缓存 + 未落盘的 recent / file.meta */
   function persistWindowUnloadState() {

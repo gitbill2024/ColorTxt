@@ -798,6 +798,8 @@ const api = {
     ipcRenderer.invoke("shortcut:suspendForRecording") as Promise<void>,
   resumeGlobalShortcutsAfterRecording: () =>
     ipcRenderer.invoke("shortcut:resumeAfterRecording") as Promise<void>,
+  setReaderEditDirty: (dirty: boolean) => ipcRenderer.send("window:readerEditDirty", dirty),
+  flushStorage: () => ipcRenderer.send("storage:flush"),
   quitApp: () => {
     ipcRenderer.send("app:quit");
   },

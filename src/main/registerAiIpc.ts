@@ -522,7 +522,8 @@ export function registerAiIpcHandlers(): void {
     },
   );
 
-  app.on("before-quit", () => {
+  app.on("before-quit", event => {
+    if (event.defaultPrevented) return;
     void disposeLocalEmbeddingBackend();
   });
 
