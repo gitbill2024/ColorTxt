@@ -1707,12 +1707,10 @@ function stickyChapterTitleShouldEnable(): boolean {
   return Boolean(props.stickyChapterTitleEnabled) && !props.streamLoading;
 }
 
-function syncStickyScrollToStreamState() {
+function syncStickyScrollToStreamState(enabled = stickyChapterTitleShouldEnable()) {
   const ed = editor.value;
-  if (!ed) return;
-  ed.updateOptions({
-    stickyScroll: { enabled: stickyChapterTitleShouldEnable() },
-  });
+  if (!ed || ed.getOption(monaco.editor.EditorOption.stickyScroll).enabled === enabled) return;
+  ed.updateOptions({ stickyScroll: { enabled } });
 }
 
 /** 章节大纲/标题装饰已更新后，强制粘性条重绘以套用样式 */
@@ -1982,7 +1980,7 @@ function clear(opts?: ReaderClearOptions) {
   minimapCursorLineDecorationsCollection.value?.clear();
   chapterMinimapDecorationsCollection.value?.clear();
 
-  e?.updateOptions({ stickyScroll: { enabled: false } });
+  syncStickyScrollToStreamState(false);
 
   beginReadingRulerModelSwap();
   try {

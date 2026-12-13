@@ -288,22 +288,15 @@ export function registerChapterStickyScrollProviders(
 }
 
 /**
- * 大纲/行内装饰更新后，Monaco 粘性条未必重绘；关开一次以套用章节标题样式。
+ * 大纲变更由文档符号提供者通知 Monaco。重绘时避免切换 stickyScroll 或回写旧滚动位置。
  * 调用方须在 `notifyChapterFoldingRangesChanged` 之后、且 `stickyScroll` 应为开启时调用。
  */
 export function refreshStickyChapterScrollWidget(
   editor: monaco.editor.ICodeEditor,
 ): void {
-  const scrollTop = editor.getScrollTop();
-  editor.updateOptions({ stickyScroll: { enabled: false } });
-  requestAnimationFrame(() => {
-    editor.updateOptions({ stickyScroll: { enabled: true } });
-    if (editor.getScrollTop() !== scrollTop) {
-      editor.setScrollTop(scrollTop);
-    }
-    scheduleReaderBackgroundStickyAlign();
-    requestAnimationFrame(() => scheduleReaderBackgroundStickyAlign());
-  });
+  editor.render();
+  scheduleReaderBackgroundStickyAlign();
+  requestAnimationFrame(() => scheduleReaderBackgroundStickyAlign());
 }
 
 // HMR / 旧版全局选择器残留：模块加载时若已注入样式则立即纠正
