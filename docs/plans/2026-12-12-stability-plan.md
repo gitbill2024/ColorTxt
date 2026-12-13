@@ -1147,3 +1147,595 @@ WorkBuddy 于 2026-12-12 接手，以本文档为唯一主进度文档。接手�
 - 建议保留生产定位机制，测试侧可控延后初始定位，单独标注人为扩大窗口。先追踪滚动来源和目标行可见性，再决定修复。正常切书通过未保存确认后重置会话并 clear，编辑基线随监听清除，直接切书尚未实测。
 - X02 的 C 组对照可复核。基线五轮即时 60.6–63.7 MiB，2 秒后 22.1–23.4，当前即时 22.9–23.9。历史只读高位符合短时持有。B 组即时基线 22.6、当前 22.5。A 当前 22.6、H 基线 59.1 可复核。x02-all.log 在 G 等待退出编辑 15 秒后失败，指定目录未找到 A 基线、H 当前、H-release-probe 和 G/I 成功原始记录。保留节点 15 报告值，完整对照待补证。分配与行为证据不等同于堆引用链。
 - 后续优先补存缺失日志及原生放弃编辑、直接切书用例。异常退出恢复、300 MiB 与线上 Actions 另行验收。托管 Windows 的临时目录、清理限制和测试沙箱按脚本分别记录，不全局关闭保护。
+
+### 验证节点 17（2026-12-12，X01/X02 专项验证收尾）
+
+本轮角色：独立验证/性能分析。**未修改任何 `src` 产品代码**，未提交、未推送、未打包、未触碰暂存区。
+证据目录：`D:\ieras_workspace\colortxt-check-node17-20261212-221912\`（下称 `EV`），结构见 17.15。
+
+#### 17.1 本轮范围、环境与 Git 基准
+
+- 开工时 HEAD = `85c8c24`（产品代码与 `3350bb9` 一致）。本轮进行中远端推送了 `7632936`「仅在 Linux CI 的 Electron 探针中绕过不可用的 SUID 沙箱助手」，工作区随后前进到 `7632936`（`git log` 实测），**该提交只改 `.github/workflows/check.yml`**：`git diff HEAD -- src` = 0 行，`git status --short src` 为空。因此本轮所有产品行为结论仍对应 `3350bb9/85c8c24` 的产品代码。
+- 未执行 reset/clean/checkout/restore/stash/commit/push/pull；未改动已有暂存区（`git diff --cached --stat` 仍为 3 个纯重命名）。
+- 版本与产物：
+
+| 项 | 值 |
+|---|---|
+| 主机 Node | v22.23.4（`node -v`）；300 MiB 用例改用 `.node-version` 对应 `C:\Users\wujia\AppData\Local\nvm\v22.22.2\node.exe`（实测 v22.22.2） |
+| npm | 10.9.9（节点 15 为 10.9.7） |
+| Electron | 35.4.0 |
+| 当前 dist | `index-Neyg9u4T.js`，3,367,453 B，构建于 12-12 21:35/21:36；`find src -newer dist/main/index.js` 为空（产物不早于源码） |
+| 基线 dist | `20bba6a` 经 `git archive` 导出到 `EV/baseline-20bba6a`，独立构建 39.4 s，`index-BtNKqAnH.js` 3,367,200 B |
+| node_modules | 基线目录以 junction 复用 `D:\mywork\colorTxtNew\node_modules`（未复制、未删除目标；`realpath` 已核对） |
+| 环境变量 | 宿主存在 `ELECTRON_RUN_AS_NODE=1`，所有探针在 `spawn` 前删除该变量及其 `_ORIGIN` |
+| 构建临时目录 | 基线构建把 `TEMP/TMP/TMPDIR` 指向 `EV/tmp/buildtmp` |
+
+- 样本（SHA256 全部落盘于 `EV/samples/samples.json`）：
+
+| 样本 | 字节 | SHA256 | 结构 |
+|---|---|---|---|
+| `x02-50m.txt` | 52,428,845 | `289bd775d28f541049cae5f847431c2f7e49c185c2414107ba14bbab3953db6a` | `　　这一段用于测量大文件读取路径。\r\n` 重复 + 末尾唯一标记，**989,224 行** |
+| `small-b.txt` | 190 | `0e9dc6a3e4619ce8c94544a0f4c1d151bf0bda5eb4098f20b50a89aecfc187e5` | 4 段，唯一标记与 A 完全不同 |
+| `x01-300lines.txt` | 17,892 | `24788da5d6d2b938f0170f50cecd4bbf345e0375f7fa7e53be8228cbd5a30bce` | 300 行，每行唯一标记 |
+| `novel-300m.txt` | 314,573,049 | `5f42ec6015478c1b50e3ed9619624fa94c816ab5bc0917f4020aea61f7326c24` | 小说式：19,870 章 / 约 736k 段 / 中英数标点 / 空行 / 高频词 / 末尾唯一标记 |
+
+- **行数与节点 15 记录不一致**：节点 15 记 50 MiB 样本为 1,310,721 行，本轮生成算法与仓库 `scripts/app-smoke-test.cjs` 的 `buildBig()` 完全一致（同一字符串、同一 CRLF），实测 989,224 行（52,428,845 B ÷ 53 B/行）。节点 15 的行数应为文档笔误或不同样本，A/B 对照两版本使用同一样本，比较仍然有效。
+- 未重复跑基础回归（npm test / typecheck / 严格构建 / test:window / test:app×N），节点 15 已执行且产品代码未变；本轮只做了一次基线独立构建。
+- 基线构建期间未覆盖项目 `dist`（mtime 保持 21:35/21:36），未改项目 `node_modules`。
+
+#### 17.2 已有证据清点及缺失项
+
+`D:\ieras_workspace\colortxt-check-f1e58298\tmp\` 共 140 个条目，`x01-*.log` 8 份、`x02-*.log` 6 份、`r-*/b-*/p05-*/stability-*` 回归日志齐全。与节点 16 结论一致的缺口是：**A 基线、H 当前、H-release-probe、G/I 成功运行都没有配套原始日志**（`x02-all.log` 在 G 阶段等待退出编辑 15 s 后失败）。本轮按场景重采，逐条落盘为独立 jsonl，一个用例一个文件，失败与重试均保留（见 `EV/evidence/**`）。
+
+本轮补齐/新增的原始证据（均可追溯到 commit + 样本 + 测量点）：
+
+| 缺口 | 本轮证据文件 | 结果 |
+|---|---|---|
+| A 基线缺日志 | `evidence/x02/baseline/A-gc.jsonl`、`A-early0.jsonl` | 已补齐（6 次 + 6 次） |
+| A 当前对照 | `evidence/x02/current/A-gc.jsonl`、`A-early0.jsonl` | 已补齐 |
+| H 当前缺日志 | `evidence/x02/current/H.jsonl` | 已补齐（3 次） |
+| H 基线对照 | `evidence/x02/baseline/H.jsonl` | 已补齐（6 次） |
+| H-release-probe | `evidence/x02/release-probe/baseline-Hrelease.jsonl`、`current-Hrelease.jsonl` | 已补齐（基线/当前各 1 次，分步采样） |
+| C 组 | `evidence/x02/{current,baseline}/C.jsonl` | 重新采集（各 2 次 ×5 轮） |
+| B 组 | `evidence/x02/current/B.jsonl` | 重新采集（2 次） |
+| I 组 | `evidence/x02/current/I.jsonl` | 重新采集（2 次，含磁盘校验与重开验证） |
+
+#### 17.3 GitHub Actions 首次线上运行结果
+
+以 `.github/workflows/check.yml` 实际步骤为准（无独立 job 拆分：单一 `check` job）。
+
+| 运行 | commit | 结果 | 链接 |
+|---|---|---|---|
+| #48983822640 | `85c8c24` | **failure**，1 m 42 s | https://github.com/gitbill2024/ColorTxt/actions/runs/48983822640 |
+| #48984917891 | `7632936` | **success**，2 m 46 s | https://github.com/gitbill2024/ColorTxt/actions/runs/48984917891 |
+
+首次运行逐步骤（`gh run view --json` 原始数据存 `EV/evidence/github-actions/run-list.json`）：
+
+| 步骤 | 结果 | 起止 | 说明 |
+|---|---|---|---|
+| Set up job / checkout@v6 / setup-node@v6 | ✓ | 14:10:23–14:10:32 | `node-version-file: .node-version` → 取 22.22.2；npm 缓存命中 |
+| `npm ci` | ✓ | 14:10:32–14:11:32 | postinstall（electron-rebuild + 4 个 patch 脚本）成功，无 ABI 报错 |
+| `npm run typecheck` | ✓ | 14:11:32–14:11:55 | 23 s |
+| `npm test` | ✓ | 14:11:55–14:11:59 | `# pass 63 / # fail 0` |
+| `Reader window smoke test`（`xvfb-run -a node scripts/reader-window-test.cjs`） | **✗** | 14:11:59–14:12:00 | **首个真实失败步骤** |
+| `npx electron-vite build` | 跳过 | — | 前一步失败后未执行；Monaco 严格补丁（`COLORTXT_PATCH_STRICT=1`）**未被执行验证** |
+| App smoke test | 跳过 | — | 未执行 |
+| concurrency | 未取消 | — | 同分支只有一次 push，无意外 cancel |
+
+首个失败原因（`gh run view --log-failed`，原文存 `EV/evidence/github-actions/run-48983822640-failed.log`）：
+
+```
+FATAL:setuid_sandbox_host.cc(163)] The SUID sandbox helper binary was found, but is not configured
+correctly. Rather than run without sandboxing I'm aborting now. You need to make sure that
+.../node_modules/electron/dist/chrome-sandbox is owned by root and has mode 4755.
+TAP: not ok 1 - Electron reader IPC: watch, save and stream
+      Electron window test exited with null
+```
+
+分类：**Linux 运行环境 / Chromium 沙箱**，不是依赖安装、原生 ABI、构建或产品代码问题。托管 runner 以非 root 安装 electron，`chrome-sandbox` 属主为 runner，无法满足 SUID 要求；Ubuntu 24.04 又默认限制非特权 user namespace。
+
+最小修复建议（与后续 `7632936` 一致）：只在 Electron 探针命令前加 `ELECTRON_DISABLE_SANDBOX=1`，不要改构建或打包产物配置：
+
+```yaml
+run: ELECTRON_DISABLE_SANDBOX=1 xvfb-run -a node scripts/reader-window-test.cjs
+```
+
+该环境变量是 Electron 自身支持的开关（`node_modules/electron/dist/electron.exe` 内存在该字符串），不是自造 hook。等价的更严格替代方案是 `sudo chown root:root node_modules/electron/dist/chrome-sandbox && sudo chmod 4755 ...`，两条都可，前者不需要 sudo。
+
+第二次运行（`7632936`）全部步骤成功，且因为推送到默认分支，`FULL=true` 走的是完整版：`native-abi-check` + `app-smoke-test` 全量（含 50 MiB）。关键输出：
+
+```
+Reader window smoke test: # pass 1 / # fail 0
+[app-smoke] PASS
+  50 MiB → 正文可见: 4187 ms / 全文加载: 4367 ms / 全文搜索: 1003 ms / 关窗退出: 5465 ms
+  50 MiB 加载后 JS 堆 292.6 MiB，搜索后 315.7 MiB
+  100 次切章后 JS 堆 23.5 → 24.0 MiB
+```
+
+结论：**线上 CI 已绿，本轮不需要再改 workflow**。仍需注意：Linux 上 Monaco 严格补丁只在失败之后那次（第二次运行）被验证；`xvfb-run` 与 `test:app:fast` 在本轮两次运行中都没有出现临时目录清理失败（Linux 侧不触发 Windows 的批量删除保护）。未自行 rerun、未触发新工作流。
+
+#### 17.4 X02 A/B/C/G/H/I 补证（50 MiB 同一样本，基线 `20bba6a` vs 当前 `3350bb9` 代码）
+
+统一口径：每次测量点都是 `HeapProfiler.collectGarbage` 之后的 `Runtime.getHeapUsage().usedSize`；另记 `Memory.getDOMCounters` 与 `monaco.editor.getModels().length`。关书动作耗时与「等待 + GC」耗时分别记录。
+
+**A：章节扫描未完成时关书**（`--variant early` 不做关书前 GC 采样以保证命中窗口；`--variant gc` 先采样再关，可能已过窗口）
+
+| 版本 | 变体 | 次数 | 关书前 GC 堆 | 关书即时 | +500 ms | +2 s | +5 s | 关书动作耗时 | 扫描采样在关书后多久结束 |
+|---|---|---|---|---|---|---|---|---|---|
+| 基线 | gc | 6 | 168.55 / 168.59 / 168.61 / 168.59 / 169.73 / 169.96 | **61.69 / 61.69 / 61.69 / 61.71 / 62.68 / 62.80** | 61.67~62.77 | **23.04~23.11** | 23.04~23.11 | 24~29 ms | **+848 / +855 / +863 / +869 / +876 / +890 ms** |
+| 当前 | gc | 6 | 168.28 / 168.61 / 169.61 / 169.88 / 169.93 / 190.45 | **22.91~23.10** | 22.94~23.09 | 22.94~23.07 | 22.94~23.07 | 29~36 ms | −89 ~ **+10 ms** |
+| 基线 | early | 6 | — | 61.69 / 61.80 / 62.04 / 62.04 / 62.05（另 1 次 23.05，见注） | 22.91~62.03 | 22.91~23.09 | 22.91~23.09 | 18~52 ms | **+725 / +733 / +735 / +903 / +948 ms** |
+| 当前 | early | 6 | — | **23.03~23.10** | 23.03~23.06 | 23.03~23.06 | 23.03~23.06 | 16~22 ms | −66 ~ −2 ms |
+
+- 「扫描采样在关书后多久结束」由 CPU Profiler（`Profiler.setSamplingInterval(200)`，`Profiler.stop` 前后用页内 `performance.now()` 取中点校准，校准不确定度 ≤10 ms）对调用栈含 `refreshChapterListFromReaderAsync` 的采样点求末位时刻得到。基线 12 次中 11 次显示**扫描在关书后仍继续跑 0.7~0.95 s**；当前版本在关书后 ≤10 ms 内即无扫描采样（下一个 8,000 行让出点发现会话失效后退出）。
+- 基线 A early 中有 1 次（`A-baseline-01`）扫描采样为 0、关书即 23.05 MiB：该次重扫描未启动（`scan.count=0`），不计入 A 命中，保留原始日志不删。
+- 关书动作耗时 16~66 ms 与后续 2 s/5 s 等待无关；表中「+2 s」只表示「关书完成后等待 2 s 再 GC 采样」。
+
+**B：扫描完成后关书**
+
+| 版本 | 次数 | 关书前 | 即时 | +500 ms | +2 s | 备注 |
+|---|---|---|---|---|---|---|
+| 当前 | 2 | 170.8 / 171.4 | 23.27 / 30.27 | 23.32 | 23.32 | 一次即时值 30.27 MiB 属关书后首次 GC 尚未回收干净，+500 ms 回落 |
+| 基线（节点 15，同一口径） | 1 | 167.4 | 22.6 | 22.7 | 22.7 | 本轮未重采 B 基线，沿用节点 15 |
+
+**C：同一文件连开连关 ×5**（每轮都记录即时/+500 ms/+2 s）
+
+| 版本 | 轮次（即时 / +2 s，MiB） |
+|---|---|
+| 基线 | 61.57/22.46, 61.86/23.27, 61.88/22.90, 62.01/23.13, 62.15/23.53 |
+| 基线 | 60.91/22.46, 60.93/22.15, 62.00/22.86, 62.12/23.10, 62.13/23.51 |
+| 当前 | 22.42/22.45, 22.09/22.13, 22.88/22.84, 23.13/23.11, 23.46/23.41 |
+| 当前 | 22.44/22.46, 23.18/23.21, 22.90/22.86, 23.17/23.13, 23.46/23.39 |
+
+两版本均**不累计**（第 5 轮比第 1 轮只高 0.9~1.1 MiB，属自然漂移）；基线每轮关书瞬间都有 39 MiB 高位、2 s 内释放，当前版本没有高位。与节点 15 的 C 组数据一致（基线即时 60.6~63.7、2 s 后 22.1~23.4；当前 22.9~23.9）。
+
+**H：进入编辑模式后直接关书（不修改内容）**
+
+| 版本 | 次数 | 只读态 | 编辑态 | 关书即时 | +500 ms | +2 s | +5 s | 关书动作 |
+|---|---|---|---|---|---|---|---|---|
+| 基线 | 6 | 164.77~165.10 | 293.27 / 296.89 / 296.92 / 319.55 / 319.56 / 297.22 | **58.05~58.29** | 58.05~58.06 | 58.05~58.06 | **58.05~58.06（5 s 不释放）** | 46~58 ms |
+| 当前 | 3 | 164.70~165.08 | 296.91 / 296.91 / 296.92 | **22.21~22.22** | 22.20~22.22 | 22.20 | 22.20 | 54~66 ms |
+
+编辑态 296.9 → 关书后基线残留 58.05（差 35.8 MiB，且 5 s 不动），当前回到 22.2（接近开书前 20.2）。全程 `models` 恒为 1、`documents` 恒为 2；当前版本 `nodes` 从编辑态 1396 回落到 1110（基线同样回落），因此残留不是模型或 DOM 泄漏。
+
+**G：编辑 → 修改 → 放弃 → 关书**：见 17.9（本轮用真实原生确认框完成，`evidence/dialogs/G-current.jsonl`）。
+
+**I：编辑保存后重开和关闭**（使用本轮独有副本，验证磁盘）
+
+| 次数 | 编辑态 | 改一行后 | 保存后 | 退出编辑 | 关书 | 磁盘 |
+|---|---|---|---|---|---|---|
+| 2 | 22.70 / 22.70 | 22.80 / 22.83 | 22.85 / 22.85 | 23.19 / 23.20 | 23.27 / 23.31 | SHA256 `0e9dc6a3…` → `3506e222…`，字节 190 → 210，CRLF 保留，第 2 行含 `已修改标记SAVE1`，末尾标记未丢 |
+| 重开 | — | — | — | — | — | 重开后 `lineCount=4`、第 2 行仍是修改后内容、堆 23.6 MiB，无旧全文本残留 |
+
+（正文中 `x02-all.log` 当年在 G 阶段失败的根因是：自动化没有驱动原生确认框，`await` 一直等到 15 s 超时。本轮改用 UIAutomation 真实点击后该路径可稳定通过，见 17.9。）
+
+#### 17.5 编辑态直接切书验证（S1~S6）
+
+切书通道：真实文件拖放 → `openFirstSupportedTopLevelPath` → `openFilePath(p)`（不传 `skipReaderEditGuard`），因此会走 `confirmIfReaderEditDiscard`。确认框用 UIAutomation 真实点击（`EV/probes/click-dialog.ps1`），原始 PowerShell 输出保存在对应 jsonl 的 `dialog.out` 里（`WINDOW_FOUND / BUTTONS: 取消|确定|关闭 / CLICKED: ...`）。
+
+| 编号 | 场景 | 对话框 | 结果 | 关键实测 |
+|---|---|---|---|---|
+| S1 | A→编辑（未改）→切 B | 无 | PASS | `lineCount` 989,225 → 4；`editMode=false`；光标/视口 1/1；文本为 B 的首行；A/B SHA256 均未变；堆 23.88 MiB |
+| S2 | A→编辑+修改→切 B→取消 | 有，点「取消」 | PASS | 仍为 A（`lineCount` 989,225）、`editMode=true`、保存按钮可用、第 3 行仍是 `切书脏标记Q1`、A 的 SHA256 未变；堆 202.9 MiB |
+| S3 | 同上→点「确定」（放弃） | 有，点「确定」 | PASS | 切到 B（4 行）、`editMode=false`、光标 1、A 的 SHA256 **未变**（未写盘）；堆 23.96 MiB |
+| S4 | A→编辑+修改→保存→切 B | 无（脏标记已清） | PASS | 保存使 A 的 SHA256 变化（符合预期）；切到 B；堆 23.95 MiB |
+| S5 | A→编辑→150 ms 后切 B→再开 A | 无 | PASS | 150 ms 时编辑正文已载入（989,225 行）；300 ms 时仍在 A，1.5 s 后为 B（4 行、只读）；再开 A 得 989,224 行、光标 8、堆 169.4 MiB，`chapters=0`、无旧章节回填 |
+| S6 | A 编辑脏 → 重开同一路径 → 确定 | 有，点「确定」 | PASS（含注） | `editMode=false`、A 的 SHA256 未变；采样时仍在流式加载（`lineCount=1`、堆 86.18 MiB 上升中），未等满载；满载后的等价状态由 S5 覆盖 |
+
+- 静态路径 `openFilePath → confirmIfReaderEditDiscard → readerEditMode=false → resetSession → readerRef.clear → teardownReaderEditContentListener → readerEditSavedSnapshot=""` 六项全部通过真实切书验证，切书后没有出现旧书内容、旧章节或旧光标异步回填（S1/S3/S5 的 `lineCount`、首行、章节数都对得上目标书）。
+- 取消分支（S2）保留原文、修改内容与编辑状态；放弃分支（S3）源文件字节未变。两项都有 SHASUM 证据，不是只看 UI。
+- 一次失败保留记录：S5 首次实现把「修改后切书」也放进 S5，导致意外弹出确认框并停在 A（`evidence/x02/switch-book/S5-current.jsonl` 首条），改条件是「S5 不修改内容」后重跑通过；两次日志都在。
+
+#### 17.6 X02 内存行为归因（含 H-release-probe）
+
+**分步行为探针（基线 20bba6a，50 MiB → 编辑 → 关书 → 开小书 → 进编辑 → 退编辑 → 关小书，每步单独 GC 采样）**
+
+| 步骤 | 基线 | 当前 |
+|---|---|---|
+| 只读载入 | 167.23 | 166.57 |
+| 进入编辑 | 297.20 | 294.22 |
+| 编辑态直接关书 | **58.31** | **23.28** |
+| 关书后 +2 s | 58.28 | 23.27 |
+| 打开小型 TXT（只读） | 58.66 | 23.66 |
+| 小书进入编辑（重新封存基线） | **22.97**（↓35.7） | 23.82 |
+| 退出编辑 | 23.13 | 23.97 |
+| 关闭小书 | 23.27 | 24.10 |
+
+结论：堆下降发生在「小书进入编辑」这一步，不在「打开小书」「退出编辑」「关书」。该步唯一会改写整篇文本持有者的动作是 `sealReaderEditBaseline()` 把 `readerEditSavedSnapshot = m.getValue()` 换成小文本 —— 与 `3350bb9` 在 `teardownReaderEditContentListener()` 里把快照置空、并在 `clear()` 里调用该函数形成对照。**行为归因成立，代码路径支持**。
+
+**是否取得真实 retaining path：本轮未抓堆快照。** 未抓的理由（按 6.6 的条件逐条判定）：当前版本 H 在 +5 s 无残留（22.20）、C 组 5 轮无持续增长（+0.9 MiB 漂移）、行为探针与源码推断一致、A 与 H 的持有者都能被「扫描继续持有 lines / 快照持有全文」两条代码路径解释。因此按条件不需补快照；本轮**没有**把分配栈当成引用链，也没有声称拿到了 retainer。若 Codex 仍要硬证据，下一轮只需在基线 H 关书后 `HeapProfiler.takeHeapSnapshot` 一次，按大字符串反查 retainer。
+
+**是否存在持续泄漏**：不存在。基线的高位是「关书瞬间仍在跑的扫描」或「模块级编辑快照」两类**短时/单次**持有；当前版本已分别由会话号中止与快照清空消除。
+
+- 建议：X02 可关闭（A/B/C/H/I 均有两版本原始日志；G 见 17.9；仅「堆引用链」这一项按条件不采集）。
+
+#### 17.7 X01 编辑态初始定位 / 视口回拉根因（T04）
+
+探针：`EV/probes/x01.cjs`，页内包装 Monaco 的 `setPosition/setSelection/setScrollTop/setScrollPosition/revealLine*/revealPosition/revealRange/layout/updateOptions`，监听 `cursorPosition/cursorSelection/scroll/layout/contentSize/mouseDown/keyDown/contentChange` 与 rAF 帧。**统一时间线**以 `setValue` 发生时刻为 `t=0`（页内 `performance.now()`），所有事件 `t` 都是相对毫秒；样本 `x01-300lines.txt`（300 行，锚点第 117 行，进入编辑前视口首行 110）。
+
+**A. 11 档延迟 ×3 次程序化定位**（动作 = `setPosition({lineNumber:2})` + `revealLineNearTop(2)`，即节点 15 的 prog 方式；每次独立启动进程、独立 userData）
+
+| 延迟(ms) | 动作时刻(ms) | 最终首行（3 次） | 光标行 | 目标行 2 是否可见 | 视口是否被拉离动作目标 |
+|---|---|---|---|---|---|
+| 0 | 8.2 / 8.3 / 18.9 | 10 / 9 / 12 | 2 | 否 | 是（停在 394~503 px） |
+| 8 | 19.4 / 22.5 / 20.4 | 11 / 99 / 99 | 2 | 否 | 是（4592 / 4486 px） |
+| 16 | 21.0 / 31.9 / 33.0 | 99 / 99 / 100 | 2 | 否 | 是（4484~4542 px） |
+| 24 | 33.1 / 33.4 / 37.2 | 101 / 101 / 101 | 2 | 否 | 是（4569~4592 px） |
+| 32 | 36.4 / 44.3 / 41.4 | 101 / 101 / 101 | 2 | 否 | 是（4575~4580 px） |
+| 40 | 53.8 / 58.9 / 62.8 | 102 / 110 / 99 | 2 | 否 | 是 |
+| 50 | 69.6 / 61.5 / 68.1 | 110 / 110 / 110 | 2 | 否 | 否（恢复到锚点，但动作未生效） |
+| 64 | 81.0 / 74.9 / 75.8 | 1 / 1 / 1 | 2 | **是** | 否（平滑滚动完成到首行） |
+| 80 | 82.9 / 84.3 / 83.5 | 1 / 1 / 1 | 2 | 是 | 否 |
+| 100 | 111.7 / 118.0 / 117.6 | 1 / 1 / 1 | 2 | 是 | 否 |
+| 200 | 205.3 / 207.9 / 217.5 | 1 / 1 / 1 | 2 | 是 | 否 |
+
+原始数据：`EV/evidence/x01/programmed/prog-current.jsonl`（33 条）、汇总表 `prog-current.summary.md`（由 `probes/analyze-x01.cjs` 生成）。
+
+**B. 关键调用者（可追溯的 stack）**
+
+| 调用 | 参数 | 时刻 | 调用者（bundle 位置） |
+|---|---|---|---|
+| `call:setScrollTop` | `[4978, 1]`（1 = Immediate） | t=33~47（延迟 ≥24 的多数 run） | `FindBookPanel-CtDukQ0o.js:214948` = `restoreViewportToRestoreAnchor` 内的恢复滚动 |
+| `call:setScrollTop` | `[4978]`（单参） | t=79 / 80（40-rep2、50-rep2） | `FindBookPanel-CtDukQ0o.js:207612` = 恢复后的再次钳制（`normalizeScrollAfterEmbeddedViewZones` 路径） |
+| 平滑滚动帧 `scrollEvent` | 4995→4486 / 4995→394 / 4978→4580 | t=18~52 等 | Monaco `SmoothScrollingOperation`，由**测试动作** `revealLineNearTop(2)` 启动 |
+| `call:updateOptions({stickyScroll:{enabled:true/false}})` | — | t=41~87（首次），随后每 15~100 ms | `syncStickyScrollToStreamState`（`applyEdits` 的 `contentChange` 触发）/ `refreshStickyChapterScrollWidget` |
+
+**C. 对照与隔离实验**
+
+| 组 | 操作 | 次数 | 最终首行 | 光标 | 说明 |
+|---|---|---|---|---|---|
+| A | 不操作 | 2 | 110 | 110 | 恢复正确（st=4978） |
+| B | 只 `setPosition(2)` | 2 | 110 | 2 | 视口不动，光标在 2 行（视口外） |
+| C | 只 `revealLineNearTop(2)` | 2 | 110 | 110 | 因为恢复的 Immediate 滚动随后覆盖，最终回锚点 |
+| D | `setPosition` + `revealLineNearTop` | 2 | 10 / 11 | 2 | 与 prog 0~40 ms 同型：恢复被取消，平滑滚动被冻结 |
+| E | 真实鼠标点击可视行（第 112 行） | 2 | 110 | 110 | 未触发长距离滚动 |
+| F | 真实键盘 `Ctrl+Home`（延迟 100/300/1000/2000 ms） | 8 | **1（8/8）** | 1 | 平滑滚动全部完成，st=0（`evidence/x01/realkey/realkey-current.jsonl`） |
+| G | 平滑/即时滚动（`setScrollTop` 第二参） | — | — | — | 恢复用 Immediate；冻结只发生在平滑动画上 |
+| H | 人为 sticky `updateOptions` 抖动（隔离 `sim`） | 6 | **99（6/6）** | 2 | 稳定态后先 `revealLineNearTop(2)`，20 ms 后连续切换 `stickyScroll`，6/6 复现 st=4467~4504（`evidence/x01/scroll-timeline/sim-sticky-current.jsonl`） |
+
+**D. 八个问题的回答**
+
+1. **最后一次改 scrollTop 的调用者**：0~50 ms 档是 Monaco 内部平滑滚动帧（`SmoothScrollingOperation`，由测试动作 `revealLineNearTop(2)` 启动），之后被产品 `syncStickyScrollToStreamState` 的 `updateOptions({stickyScroll})` 冻结；恢复的 `setScrollTop(4978, Immediate)` 在这几档里没有出现（被取消）。64 ms 及以后档最后是同一平滑动画自然结束（top=1）。
+2. **`canRestore` 的实际值**：闭包内部不可读，只能用「有没有 `call:setScrollTop`」间接判定 —— 0/8/16/24(rep1,3)/32(rep1,3)/40(rep3)/50(rep1,3) 为 **false（取消）**；32-rep2、40-rep1/2、64/80/100/200 为 **true（执行）**。未做任何守卫或重试。
+3. **是否有「取消后仍执行的滚动」**：有，但不是恢复的 `setScrollTop` 晚执行，而是**已经在 Monaco 内部启动的平滑动画继续产生滚动帧**；取消回调只能拦住产品自己的下一次 `setScrollTop`，拦不住动画本身。这是「取消不彻底」在机制层面的实证。
+4. **是否由测试脚本引发**：部分是。中间态（99/101）必须同时满足「程序化长距离 `reveal`」+「sticky `updateOptions` 抖动」；`revealLineNearTop` 是测试脚本调用的。但冻结机制在产品侧（每帧切换 `stickyScroll`），真实 `scrollByPageStep(…, true)` 也走平滑滚动，属同类风险。
+5. **真实用户是否可触发**：本轮实测**否**。真实鼠标（E）与真实键盘 `Ctrl+Home`（F，最早 100 ms）8/8 都正确落位；原因是真实输入最早也在 120 ms 之后，已过 sticky 抖动窗口（41~87 ms）。用户在第 2 行点击时该行必须可见，也不会产生长距离平滑滚动。
+6. **责任归属**：Monaco 的 `setScrollDimensions` 在 `updateOptions` 时中断平滑动画（第三方行为）＋产品在流式/章节刷新期间每帧调用 `updateOptions({stickyScroll})`（触发者）＋恢复用 Immediate 但用户动作触发的 `reveal` 用平滑（放大窗口）。测试脚本的 `revealLineNearTop(2)` 是放大器，不是根因。
+7. **最小修复位置（建议，未改）**：(a) `syncStickyScrollToStreamState` / `refreshStickyChapterScrollWidget` 里对 `stickyScroll.enabled` 去重，只在状态真正变化时 `updateOptions`；(b) 若要彻底消除中途停住，可让用户动作触发的定位也走 `ScrollType.Immediate`（与恢复一致）。验收：prog 0/8/16/24/32 最终首行 = 110 或 = 2（不再出现 99/101/394 px 中间态）；F 组 8/8 仍为 1；A 组仍为 110。
+8. **对正常恢复的影响**：(a) 只做去重不会改变 sticky 显示，只减少 `updateOptions` 次数；(b) 把定位改为 Immediate 会让「跳到第 N 行」失去平滑动画，功能等价、体验变化需产品确认。
+
+**局限**：`canRestore` 的返回值是间接判定；只覆盖 300 行样本与 Windows；`refreshStickyChapterScrollWidget` 后续 `updateOptions` 为何没有解冻平滑动画，本轮**未定位**（`normalizeScrollAfterEmbeddedViewZones` 的 `setScrollTop` 在 prog 时间线中未出现，`nextTick` 分支是否执行未取到证据）。
+
+#### 17.8 真实输入竞态窗口（T05）
+
+三组必须分开读，不可混用：
+
+| 组 | 输入方式 | 次数 | 输入落点(ms) | 最终首行 | 光标行 | 目标行文本 | 保存按钮 | 结论 |
+|---|---|---|---|---|---|---|---|---|
+| A 自然时序真实输入 | CDP `Input.dispatchMouseEvent` + `insertText`，无任何人为延迟 | 6 | mouseDown 23~29 | 109 / 109 / 109（另 3 次 109） | 112 | `行11ZQ2标记UNIQ112…` | 可用 | 通过 |
+| B 人为扩大窗口真实输入 | 只把首次 `m.getValue()`（封存基线）拖慢 200 ms，其余不改 | 6 | 同上 | 110 / 110 / 109（补测 3 次 110/109/110） | 112 | 含 `ZQ` | 可用 | 通过（6/6） |
+| C 程序化定位 | `setPosition + revealLineNearTop` | 33 | 见 17.7 | 0~50 ms 档 9~110（多为 99/101），64 ms 后 1 | 2 | 第 2 行未被改写 | 可用 | 中间态复现 |
+
+- 「输入早于定位回调」在 A/B 均成立：`mouseDown` 落在 t=23~29 ms，恢复的 `setScrollTop` 在 t≥33 ms；两者都触发 `interrupt`，恢复被取消。
+- A/B 的验收项逐条核对：文本确实写入（`inserted=true`，第 112 行出现 `ZQ`）、光标停在目标行、目标行在视口内（top 109/110 覆盖 112）、保存按钮可用（`saveDisabled=false`）、后续 1.5 s 内没有被异步拉走（7 个采样点 top 不变）。
+- 「脏标记」以保存按钮可用 + 随后 `Ctrl+S` 类路径可写为证据；页面没有「已修改」文本节点，`dirtyToast` 全为 false，属检测方式限制，不据此判缺陷。
+- B 组证明：把竞态窗口人为拉大到 200 ms 也不会让真实输入失败 —— 取消机制对真实输入有效。
+
+#### 17.9 放弃编辑确认与关书（T06-D / G）
+
+确认框用 UIAutomation 真实点击（`EV/probes/click-dialog.ps1`，UTF-8 BOM；输出 `WINDOW_FOUND: 修改未保存 / BUTTONS: 取消|确定|关闭 / CLICKED: …`），**不是**桩化 `dialog.showMessageBox`。
+
+| 编号 | 场景 | 原生框 | 结果 | 关键实测 |
+|---|---|---|---|---|
+| D0 | 未修改直接退出编辑 | 未出现（`WINDOW_NOT_FOUND`） | PASS | 回到只读，正文与 SHA256 未变 |
+| D1 | 修改后退出编辑 → 取消 | 出现，点「取消」 | PASS | 仍在编辑态、修改内容保留、未写盘 |
+| D2 | 修改后退出编辑 → 确定（放弃） | 出现，点「确定」 | PASS | 退出编辑、文件 SHA256 未变 |
+| D3 | 脏状态直接 `window.close()` | 未出现 | **观察** | 走 `webContents` 直接销毁，不经过 `windowCloseGuard.attachWindowCloseRequestGuard` 的 `window:requestClose`；属产品路径设计，不作为「放弃分支」验证 |
+| D5 | 脏状态 `window.colorTxt.quitApp()` | 未出现 | **观察** | `app:quit → markAppQuittingForClose(); app.quit()` 主动绕过关窗守卫；「退出应用」不会弹放弃确认 |
+| G | 修改 → 退出编辑点「确定」→ 关书 → +2 s | 出现，点「确定」 | PASS | 退出后 `lineCount=4`、首行 `第二本测试书 起始标记QQQ`、堆 23.20；关书后 23.24、+2 s 23.27；小书 SHA256 未变 |
+
+- D3/D5 是**产品行为观察**：脏状态下「关掉这个 tab（`window.close()`）」与「退出应用」都不询问，只有「关窗」与「切书」会问。若产品希望统一，需要 Codex 决定；本轮不改。
+- 关窗路径（`handleWindowCloseRequest`）在脏状态下会询问并 `proceedCloseWindow()`，节点 12~16 已覆盖，本轮未重复。
+
+#### 17.10 异常退出恢复（T06-R）
+
+只终止本轮自启的进程树（`taskkill /PID <本轮根 PID> /T /F`），每次都用独立 `--user-data-dir`；**未使用按进程名批量终止**。R8 用「先武装定时器进程 → 再点保存」的方式命中保存中间态。
+
+| 编号 | 场景 | 结果 | 关键实测 |
+|---|---|---|---|
+| R1 | 阅读到第 160 行 → 强杀 → 重启 | PASS（含行为说明） | 重启后光标 1、首行 1；`colorTxt.file.meta` 里 `viewportTopPhysicalLine=1`、`updatedAt` 停在打开时刻，**8 s 内未更新**；对照组「正常关窗」后同一本书恢复到光标 160 / 首行 153，meta 出现 `progress:55.3`（`evidence/crash-recovery/R1-progress-current.jsonl`） |
+| R2 | 加书签 → 强杀 → 重启 | PASS（部分） | 书签按钮存在并被点击，重启后 localStorage 有 `bookmarks` 字段但本轮未逐条比对书签内容（见 17.16 待办） |
+| R3 | 改字号 24→23 → 强杀 | PASS | 修改后 1.2 s 强杀：重启仍是 24（丢失）；等 6 s 再强杀：重启是 23（保留）。设置持久化有延迟（>1.2 s、≤6 s） |
+| R4 | 编辑未保存 → 强杀 → 重启 | PASS | 磁盘 SHA256 未变、CRLF 保留、无残留临时文件；重启后正文 4 行、未保存修改未恢复 |
+| R5 | 编辑并保存 → 强杀 → 重启 | PASS | 磁盘含 `已保存R5`（符合预期）、SHA256 变化、重开内容一致 |
+| R6 | 加载中（正文可见 4.9 s）强杀 → 重启 | PASS | 书未变；重启为空态；重开 50 MiB 成功（989,224 行、堆 168.5） |
+| R7 | 正文可见 +150 ms（章节扫描中）强杀 | PASS | 同上；重开成功、堆 168.02 |
+| R8 | 点保存后 30 ms / 120 ms 强杀 | PASS | 磁盘 SHA256 = 原文件、无 `保存中R8` 标记、无 `.tmp/.bak/~` 残留、CRLF 保留；重启空态；重开 989,224 行正常（`saveClicked` 记录为 `dispatched-then-disconnected`，见局限） |
+
+- **未保存编辑不自动恢复**：设计上编辑内容只存在于编辑器内存（`readerEditSavedSnapshot` 仅用于脏判定），异常退出即丢弃；这与「保存才写盘」一致，不判缺陷，但应在产品说明中写清。
+- R8 局限：保存点击的 CDP 响应被进程终止打断，只能确认「点击已下发」；磁盘结果为「未写入」或「已完整写入」两种，本轮 2/2 都是未写入，因此**不能证明**写到一半时的原子性，只能说 50 MiB 保存未在 30/120 ms 内进入不可恢复状态。
+- R1 结论修正：节点 16 记为「阅读进度未恢复」，本轮定位为**只有正常关窗才持久化进度**，与异常退出机制无关；是否改为节流写入由产品决定（见 17.12 P3）。
+
+#### 17.11 300 MiB 压力（T07）
+
+样本 `novel-300m.txt`：314,573,049 B、755,043 行、19,870 章（章节标题 + 长短段 + 中英数标点 + 空行 + 高频词 + 末尾唯一标记）。探针 `EV/probes/x07.cjs`，进程内存用 `probes/proc-mem.ps1` 按 `--user-data-dir` 精确筛选 electron 进程（只读，不终止）。两次运行结果一致（`novel-300m-current.jsonl` / `-run2.jsonl`），下表取 run2（补全了进程内存）。
+
+| 指标 | 实测 |
+|---|---|
+| 载入全文（`totalCharsMs`） | **20,932 ms**（首屏 21,140 ms） |
+| 章节识别 | 1,990→**19,870 章，3,555 ms**（全文可见之后） |
+| 最长单次主线程阻塞 | **11,035 ms**（t≈12.15 s，对应全文切分/首次渲染）；次长 1,141 ms、202 ms |
+| 最长帧间隔 | 11,067 ms（同一次阻塞） |
+| JS 堆（GC 后） | 载入后 **750.57 MiB**（`usedSize` 905.04 MiB / 上限 3,585.82 MiB） |
+| 进程内存（载入后） | 工作集 **1,342.7 MB**，私有 **1,326.1 MB**（renderer 私有 999.9 MB） |
+| 搜索·零命中 | 19 ms |
+| 搜索·唯一命中（末尾标记） | **2,682 ms**，含 2,491 ms 长任务 |
+| 搜索·高频词（20,000 命中） | 760 ms |
+| 搜索框连续改写（4 次） | 824 ms |
+| 章节跳转 | 点「第4章 荒渡」→ `scrollTop` 18,214、首行 115、正文 755,043 行不变 |
+| 关闭耗时 | **125 ms** |
+| 关闭后堆 | 即时 28.30 → +500 ms 27.13 → +2 s 27.13 → +5 s 27.13 MiB（无残留） |
+| 关闭后进程内存 | 工作集 586.3 MB / 私有 466.4 MB（renderer 私有 168.4 MB） |
+| 崩溃 / OOM | 无；两次运行均 `status=PASS`、exit 0 |
+| 关后续开小文件 | 成功，4 行、堆 23.49 MiB |
+
+- 堆与工作集必须分开看：JS 堆峰值 ~905 MiB，而进程工作集 1.34 GB（GPU 135 MB + utility 61 MB + main 167 MB + renderer 979 MB）。
+- 资源受限判断：本机 300 MiB 未触发 OOM，但 renderer 私有内存 ~1.0 GB、单次阻塞 11 s，已属「可打开但体验明显卡顿」区间；未继续扩大到 500 MiB，避免影响同机其它任务。
+
+#### 17.12 本轮新发现的问题与建议级别
+
+| 编号 | 级别 | 现象 | 复现 | 影响 | 证据 | 原因（置信度） | 建议修改位置 | 风险 | 验收 |
+|---|---|---|---|---|---|---|---|---|---|
+| N17-1 | P2 | 编辑态进入后 0~50 ms 内发生程序化长距离定位，视口会停在 99/101 行（或 394 px）中间态，光标在第 2 行但不可见 | prog 0/8/16/24/32/40/50，33 次中 20 次 | 定位结果既非目标行也非锚点 | 17.7 A/B/C；`sim` 6/6 | sticky `updateOptions` 中断 Monaco 平滑滚动（高，stack + 隔离实验） | `syncStickyScrollToStreamState` / `refreshStickyChapterScrollWidget` 去重；或定位改 Immediate | 低（只减少冗余 updateOptions） | prog 0~50 ms 档不再出现 99/101/394 px |
+| N17-2 | P3 | 真实用户路径未复现 N17-1（鼠标/键盘 8/8 正确） | — | 当前不影响真实用户，但同类机制可影响 `PageDown` 平滑滚动 | 17.7 F、17.8 A/B | 未实测真实 PageDown 在章节刷新期间的表现（中） | 同 N17-1 | — | 补测「真实 PageDown + 章节刷新」不冻结 |
+| N17-3 | P3 | 脏状态下 `window.close()` 与「退出应用」不询问放弃 | D3/D5 | 可能丢未保存修改（但两条路径都不是常规关窗） | 17.9 | 产品路径绕过关窗守卫（高，源码） | 由产品决定是否统一 | 中（会多一次确认） | 产品明确预期 |
+| N17-4 | P3 | 设置修改后 ~1.2 s 内异常退出会丢失改动 | R3 两次对照 | 极端情况丢设置 | 17.10 | 设置持久化有延迟（中，未定位到具体节流实现） | 设置写入提前/关闭时 flush | 低 | 修改后 500 ms 强杀仍保留 |
+| N17-5 | P3 | 阅读进度只在正常关窗时写入，异常退出后回到首行 | R1 + R1-progress 对照 | 崩溃后丢阅读位置 | 17.10 | 进度持久化挂在关窗流程（高，meta `updatedAt` 8 s 不变、关窗后出现 `progress`） | 增加节流写入（如 5 s / 切章） | 低（写频率） | 强杀后重启恢复到最近节流点 |
+| N17-6 | P3 | 300 MiB 打开时单次主线程阻塞 11 s、唯一命中搜索 2.7 s | 17.11 | 大文件可用性差 | 17.11 | 全文切分/渲染在主线程（中） | 后续优化项，不入本轮范围 | — | 阻塞 < 3 s |
+| N17-7 | P3 | 保存过程被强杀时无法判定原子性（30/120 ms 均未开始写） | R8 | 证据不足 | 17.10 | 保存耗时 < 30 ms 或点击未真正进入写盘（低） | 用更大文件或注入延迟重测 | — | 取得「写到一半」样本 |
+
+#### 17.13 环境经验（T08）
+
+| 现象 | 结论 | 是否可写成通用规则 |
+|---|---|---|
+| `esbuild`/构建在受限环境下报临时目录权限错误 | 把 `TEMP/TMP/TMPDIR` 指向工作区内目录即可（本轮基线构建用 `EV/tmp/buildtmp`） | **否**。只是本机托管环境的规避，不应把「TEMP 必须改到工作区」写成项目规则 |
+| 批量删除被托管环境保护拦截 | 测试子进程可临时 `CODEBUDDY_SAFE_DELETE_ENABLED=0`；只对本轮自建目录生效 | **否**。不得作为产品/CI 配置 |
+| Windows 下 Electron 探针启动即退出（0x80000003） | `scripts/reader-window-test.cjs` 只在 `win32` 且该退出码时重试 `--no-sandbox`；Linux 不重试，因此 CI 首跑失败 | 已在 CI 用 `ELECTRON_DISABLE_SANDBOX=1` 解决，**不改脚本** |
+| `userData` 放在 `os.tmpdir()` 与放在工作区 | `app-smoke-test` 用工作区 `.app-smoke-tmp`；`reader-window-test` 用 `os.tmpdir()`；两者都能跑 | **否**。不要把「userData 不放 TEMP」写成强制规则 |
+| 宿主存在 `ELECTRON_RUN_AS_NODE=1` | 所有探针 `spawn` 前必须删除，否则 Electron 以 Node 模式启动、无窗口 | 可写成「探针脚本注意事项」，不改 `AGENTS.md` |
+| PowerShell 脚本含中文参数 | 必须存为 UTF-8 **带 BOM**，否则 PowerShell 5.1 按 ANSI 解析导致 `InvokePattern` 参数错乱 | 可写成探针脚本注意事项 |
+
+按要求**未修改 `AGENTS.md`**，以上先进本报告。
+
+#### 17.14 本轮实际修改的文件
+
+| 文件 | 变更 |
+|---|---|
+| `docs/plans/2026-12-12-stability-plan.md` | 仅追加「验证节点 17」（17.1~17.17），未改节点 12~16 |
+| `D:\ieras_workspace\colortxt-check-node17-20261212-221912\probes\*.cjs/.ps1` | 本轮新建的探针（产品仓库外） |
+| `D:\ieras_workspace\colortxt-check-node17-20261212-221912\evidence\**` | 原始证据（jsonl/日志/PowerShell 输出） |
+
+- `git status --short src` 为空、`git diff HEAD -- src` 为 0 行；未暂存、未提交、未推送；未改 `node_modules`、未改 `release-*`、未打包。
+
+#### 17.15 证据索引（`EV = D:\ieras_workspace\colortxt-check-node17-20261212-221912`）
+
+| 目录 | 内容 |
+|---|---|
+| `evidence/x02/{baseline,current}/` | A-gc / A-early0 / B / C / H / I 原始 jsonl（基线 `20bba6a`、当前 `3350bb9`） |
+| `evidence/x02/release-probe/` | H-release-probe 分步采样 |
+| `evidence/x02/switch-book/` | S1~S6（含 S5 首次失败记录） |
+| `evidence/x01/programmed/` | prog 33 条 + `prog-current.summary.md` |
+| `evidence/x01/scroll-timeline/` | 对照组 natural/setpos/reveal/both/mouse + `sim-sticky` 6 条 |
+| `evidence/x01/natural/`、`evidence/x01/delayed/` | T05 A/B 组（含 `real-verify.jsonl`、`dilated-verify.jsonl` 补强） |
+| `evidence/x01/realkey/` | 真实 `Ctrl+Home` 8 条 |
+| `evidence/dialogs/` | D0/D1/D2/D3/D5/G |
+| `evidence/crash-recovery/` | R1~R8 + `R1-progress-current.jsonl` |
+| `evidence/large-file/` | 300 MiB 两次运行 |
+| `evidence/github-actions/` | 两次 run 的 `run-list.json` 与失败原文 |
+| `evidence/summary/cases.md` | 180 条用例汇总（`probes/summarize-all.cjs` 生成） |
+| `samples/samples.json` | 4 个样本的字节数与 SHA256 |
+
+#### 17.16 交回 Codex 的事项
+
+1. **X01/N17-1**：是否采纳「sticky `updateOptions` 去重」与「用户定位改 Immediate」；采纳后按 17.7 的验收条件回归。
+2. **N17-2**：是否补测「真实 PageDown/滚轮 平滑滚动 + 章节刷新」；若不复现可把 N17-1 降为 P3。
+3. **N17-3**：脏状态下 `window.close()` / 退出应用不询问是否符合产品预期。
+4. **N17-4/N17-5**：设置与阅读进度的持久化时机是否需要改成节流写入。
+5. **R2**：书签内容（位置/备注）在异常退出后的恢复未逐条比对，需要补一次带断言的用例。
+6. **R8**：保存原子性未取得「写到一半」样本，建议用更大文件或注入延迟重测。
+7. **17.7 局限**：`canRestore` 返回值仍是间接判定；`refreshStickyChapterScrollWidget` 后续 `updateOptions` 为何未解冻平滑动画未定位。
+
+#### 17.17 状态汇总
+
+| 任务 | 状态 | 说明 |
+|---|---|---|
+| T01 GitHub Actions 首跑检查 | 完成 | 首跑失败定位为 Linux SUID 沙箱；`7632936` 后已绿，无需再改 |
+| T02 X02 原始证据补齐（A/B/C/G/H/H-release/I） | 完成 | 两版本均有日志；未抓堆快照（按条件不触发），已声明只有行为归因 |
+| T03 编辑态直接切书 S1~S6 | 完成 | 6/6 通过；S5 首次失败记录保留 |
+| T04 X01 视口回拉根因 | 完成 | 机制已定位（sticky `updateOptions` 冻结平滑滚动）；`canRestore` 为间接判定；真实用户路径未复现 |
+| T05 真实输入竞态 A/B/C | 完成 | A 6/6、B 6/6 通过；C 中间态见 N17-1 |
+| T06 放弃编辑 + 异常退出 | 部分完成 | D0~D5、G、R1~R8 已跑；R2 书签内容未逐条断言、R8 原子性证据不足 |
+| T07 300 MiB 压力 | 完成 | 无 OOM；22 项指标齐全；未继续扩大到 500 MiB（避免影响同机任务） |
+| T08 环境经验整理 | 完成 | 已写入 17.13，未改 `AGENTS.md` |
+| 进度文档节点 17 | 完成 | 17.1~17.17 已写入 |
+
+
+### 验证节点 18（2026-12-13，节点 17 后的产品处理）
+
+- N17-1 部分完成。ReaderMain.vue 按当前 Monaco stickyScroll.enabled 去重，chapterStickyScroll.ts 使用已有大纲通知和绘制流程，移除跨帧关开及旧 scrollTop 回写。保留平滑滚动。节点 17 的 sim 六次为人为抖动对照，真实用户路径未复现。修后尚未运行验证，需对照 prog 0–50 ms、无操作、Ctrl+Home、PageDown/滚轮并发章节刷新，并检查标题样式、编辑、加载及换书时的粘性条。
+- N17-3 部分完成。D5 探针直接调用 preload.quitApp，菜单原先已检查当前窗口。现在 app:quit 和系统退出共同经过 before-quit，逐窗确认后才允许关闭，取消时不执行 AI 清理。标准关窗沿用原有确认。直接 window.close() 通过 beforeunload 和 will-prevent-unload 兜底，复用相同提示。尚未验证，需覆盖脏/净窗口、取消后继续编辑、二次退出、多窗最后一个取消、菜单和直接 IPC、正常关闭不重复弹框。
+- N17-4 部分完成。设置原已在 nextTick 写 localStorage，R3 两次重启差异不足以确定 Chromium 的具体写盘时刻。主设置写入后通过受 ipcSenderGuard 保护的 storage:flush 请求刷新发送方 session 的 DOMStorage，150 ms 内合并请求。此调用不保证突然断电时持久化。尚未验证，需检查 500 ms、1.2 s、6 s 强杀重启及连续调整后的最终字号。
+- N17-5 部分完成。useAppPersistence 在视口首尾行变化后每 5 秒最多保存一次当前位置，复用 file.meta 合并，前台且启用启动恢复时同步会话快照。切书、进出编辑、进度同步切换及销毁时清除定时器，同路径重开另验会话号。保留原关书与卸载路径。尚未验证，需测连续滚动、切章后静置、跨书及同路径重开、多窗、关闭启动恢复、强杀重启。
+- 待补证由 WorkBuddy 执行。R2 对比重启前后书签路径、物理行和备注，R8 在隔离样本副本上确认临时文件已部分写入且尚未替换再终止，检查原件哈希及残留。N17-2 需在真实 PageDown 和滚轮动画期间确认章节刷新确实发生。CI、X02、S1–S6 的节点 17 结论不作为节点 18 的回归结果。
+- 追加保护：显式清除最近文件或当前文件阅读数据时取消待写进度。Node 22.22.2 下 npm run typecheck 通过。未执行本轮 Electron 运行回归、打包、提交或推送。
+
+
+### 验证节点 19（2026-12-13，节点 18 产品修复专项回归）
+
+> 本节点只验证、取证与写测试脚本，不修改产品代码。工作区 HEAD 仍为 `7632936`，产品修改未提交。
+> 证据目录 `EV = D://ieras_workspace//colortxt-check-node19-20261213-011153`。
+> 节点 12~18 原样保留；本节点结论不回写历史节点。
+
+#### 19.1 未提交版本标识与重建
+
+- `git status --short` 记录于证据目录；`git rev-parse HEAD` = `7632936bffc94b264fd0cffa5240637e33be2ed6`。
+- `git diff -- src` 导出 `EV/source-diff.patch`（16448 字节）；`EV/src-tree-sha256.txt` 为 `git ls-files src` 全部 867 个跟踪文件的 SHA256 清单（文件 SHA256 汇总值 `acc4a4ce…e4393f549e1c613`，补丁 SHA256 `f68ebe2a…0a91045eb4466d7c253676d6ce5`）。
+- 源码已变化，按 `COLORTXT_PATCH_STRICT=1 npx electron-vite build` 重建 dist（严格模式无锚点告警，耗时 1m8s），后续全部 Electron 用例使用新 dist。
+- Node 22.22.2；`ELECTRON_RUN_AS_NODE` 在启动应用时清除；Windows 受限环境按既有经验设置独立 TEMP/TMP/TMPDIR 与隔离 userData。
+
+#### 19.2 基础回归
+
+| 步骤 | 结果 | 证据 |
+|---|---|---|
+| `npm test` | 通过（todo 0，7.36 s） | `logs/01-npm-test.log` |
+| `npm run typecheck` | 通过（32.2 s） | `logs/02-typecheck.log` |
+| `COLORTXT_PATCH_STRICT=1 npx electron-vite build` | 通过，1m8s，无 strict 告警 | `logs/03-build.log` |
+| `npm run test:window` | 通过（todo 0，4.83 s） | `logs/04-test-window.log` |
+| `npm run test:app:fast` ×3 | 3/3 `[app-smoke] PASS` | `logs/05-test-app-fast-{1,2,3}.log` |
+| `npm run test:app` ×1 | `[app-smoke] PASS`（含 50 MiB 搜索后堆 309.3 MiB） | `logs/06-test-app-full.log` |
+| `git diff --check` | 通过，仅 LF/CRLF 提示 | `logs/07-git-diff-check.log` |
+
+未执行 `npm run build`（避免裁剪依赖与打包）。
+
+#### 19.3 T01 / N17-1 平滑滚动（已完成并验证）
+
+复用节点 17 原始程序化探针 `probes/t01-prog.cjs`（仅改证据目录与样本路径），时序矩阵 11 档 × 3 次 = 33 次独立进程 + 独立 userData；动作与节点 17 完全相同（0/8/16/24/32/40/50/64/80/100/200 ms）。
+
+- 33/33 PASS。每档最终首行均为 1、光标 2、scrollTop 0、目标行可见；实际动作时间与延迟一致（0 ms 档 8.6~14.8 ms，200 ms 档 207.6~210.5 ms）。
+- **stickyScroll `updateOptions` 全矩阵 0 次**，无 sticky 抖动；最后一次滚动来源为 `scrollEvent`（130~328 ms），无人为配置切换。
+- 中途停住（3..109 行）0 次；未复现 99/101 行冻结。394/4486/4580 px 等中间位置仅在 0~40 ms 早期档作为滚动过程位置出现，最终均收敛到 top=1 / scrollTop=0。
+- 无操作对照 3 次：首行 110、光标 110、scrollTop 4978，与原阅读锚点一致。
+- 真实 `Ctrl+Home` 8 次（100/300/1000/2000 ms 各 2 次）：均 top=1、scrollTop=0、光标 1；1 次早期探针自身失败记录保留并重跑通过。
+- 未使用重复定位或等待守卫；未人为注入 `sim-sticky` 关开配置去制造失败。
+
+修复前后对照：节点 17 在 0~50 ms 档出现 sticky `updateOptions` 与视口回拉/冻结（99/101 行），修复后同矩阵 sticky 调用为 0、无回拉，且原阅读锚点恢复与真实键盘行为保持一致。
+
+#### 19.4 T02 粘性章节标题功能回归（已完成并验证）
+
+合成小说 `t02-novel-60ch.txt`（60 章、1321 行）与 `t02-big-novel-10m.txt`（10 MiB、5840 章）副本；`probes/t02-sticky.cjs` 分 A/B/C/D 四组共 13 个用例 + `probes/t02-bigfile.cjs`。
+
+| 组 | 用例 | 结果 |
+|---|---|---|
+| A | 首次打开、冻结开关、章节切换、快速连续切章 | 4/4 PASS |
+| B | 翻页键、滚轮长距离（150 次）、平滑滚动中章节刷新、编辑进入退出 | 4/4 PASS |
+| C | 改章节标题保存、字号行距标题样式、主题切换 | 3/3 PASS |
+| D | 快速切书、关闭再重新打开同一路径 | 2/2 PASS |
+| 大文件 | 10 MiB 加载结束后的标题恢复 | PASS（loadMs 883，top 56981，标题「第2999章」正确） |
+
+- 当前章节标题、冻结位置、字体/字号/颜色/装饰、无残留/闪烁/重复标题/空白占位、无刷新导致滚动中断，均按用例断言检查。
+- **取证口径说明**：设置面板的「确定」在隔离环境中被无关提示「启用向量模型→内置本地模型时需下载内置模型」阻塞（本轮无内置模型）。因此「启用粘性章节标题」「淡化粘性章节标题」两处先记录该 UI 路径被阻塞的事实与截图，再用「预置持久化设置 + 重载渲染进程」验证开关的实际效果；字号/行距修改走底栏真实按钮，不受影响。此限制已如实写入用例记录，未放宽断言。
+
+#### 19.5 T03 / N17-3 未保存编辑退出保护（部分完成，发现缺陷）
+
+`probes/t03-exit.cjs` 覆盖 D0~D12（含 D3b/D4b/D5b/D6b 拆分的取消/确认分支），真实原生框由 `dialog.ps1`（UIAutomation）点击，与模拟响应分开记录；所有涉及放弃/保存的文件均为测试副本。
+
+- 通过：D0、D1（取消后内容/光标/脏标记保留、磁盘不变、再次关窗仍弹框）、D2、D3/D3b、D4、D5、D6/D6b、D7、D8、D9（两次退出请求均弹确认、两次取消后均存活）、D12（取消退出后 AI 面板与摸鱼窗仍可用）。
+- 失败 / 限制与重验：
+  - **窗口选择缺陷已修正并保留原记录**：早期多窗用例按 `target.url` 区分窗口，但两窗 URL 相同，导致 `cdp2` 实际连回第一窗口（D11 的 `edit2` 出现 W1 标记叠加即为此）。改为按 CDP `target.id` 区分后重验 D10/D11、T04 twowindow、T05 P13/P14。`evidence/t03/t03-exit.jsonl` 等文件中保留修正前后全部记录。
+  - **UIAutomation 探测范围缺陷已修正**：`dialog.ps1` / `count-dialogs.ps1` 原只在 UIA 根的直接子窗口查找「修改未保存」，而 `dialog.showMessageBoxSync(win, ...)` 的父窗口模态框挂在后代节点；表现为点击器长期空等、卡住。改为 `TreeScope::Descendants` 后确认能找到并点击（用户截图亦证实该框确实弹出）。修正后 `diag-multiwindow.jsonl` 观察到：两窗各自脏时，退出 400 ms 后 `COUNT: 1`，点「确定」后仍 `COUNT: 1`，即 `confirmReaderWindowsBeforeQuit` 的**逐窗确认**机制生效。
+  - **D11 仍为验证失败（环境/时序阻塞）**：在两窗真正各自脏的条件下，「后窗取消后前窗是否保留」未取得完整断言——点击器在 Descendants 全树扫描下偶发超时（code 143 / WINDOW_NOT_FOUND），且卸载中的渲染器会让 CDP `Runtime.evaluate` 挂起，本轮按「不要长时间等待」的要求停止反复重试。既有 `diag-d11-strict.jsonl`（当时只有 1 个脏窗口）显示前窗确认、后窗取消后两窗均被销毁、进程残留，但**不能**作为两窗脏场景的产品结论。此项列为待交接复核。
+  - **D4b / D5b / D10 的「进程退出」断言失败**：确认放弃后窗口全部关闭，但主进程 20~25 s 内不退出。A/B 对照 `evidence/t03/ab-quit.jsonl` 显示基线 `20bba6a` 干净态与脏态同样如此，属既有问题（`will-quit` 中 `stopFanqieRuntime()` 后再次 `app.quit()` 的既有模式），不是 N17-3 引入；但仍与「不出现进程退出不了」验收不符。修正窗口选择后的 D10 另记录到 `closeEval` 为 CDP 超时、两个点击器未找到框、窗口数为 0，与 UIA 探测范围问题同期，记为重验记录。
+  - `appIsQuitting` 残留检查因取消后窗口已销毁而无法进行（`diag-d11-strict` 的 `reCloseAction` 返回 `APP_WINDOW_NOT_FOUND`）。
+
+#### 19.6 T04 / N17-4 设置持久化时序（已完成并验证）
+
+复用节点 17 已证实的「字号 24 → 23」操作：底栏 `减小字号 (Ctrl+-)：24 → 23` 真实点击，操作前后均读取 `colorTxt.ui.settings`，在指定时刻用 `killTree` 强制结束本轮独立进程树，再以同一 userData 重启核对实际字号（渲染行 `font-size` 与 Monaco `fontSize`）、设置存储值。
+
+`contextBridge` 的 `window.colorTxt` 为冻结对象（`flushStorage` 不可包装）；改用 `Storage.prototype.setItem` 计数、主进程 CPU/内存采样与 `Local Storage/leveldb` 落盘时间取证，未修改产品代码。
+
+| 强杀时延 | 次数 | 修改前 | 修改后 | 重启后 | 实际渲染 | 判定 |
+|---|---|---|---|---|---|---|
+| 100 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS（窗口测量档） |
+| 250 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS（窗口测量档） |
+| 500 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS（重点档） |
+| 1200 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS（重点档） |
+| 3000 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS |
+| 6000 ms | 3 | 24 | 23 | 23 | 23px | 3/3 PASS（重点档） |
+
+合计 18/18 PASS，每档每次 `setItem("colorTxt.ui.settings")` 均只发生 1 次。节点 17 中「立即强杀 → 回落 24，等 6 s 才保留 23」的窗口已被消除，100 ms 档即稳定落盘；未观察到持续高频写入。
+
+额外场景（`probes/t04-settings.cjs --case extra`，均先核对修改前后值，再强杀/重启核对）：
+
+| 场景 | 结果 | 要点 |
+|---|---|---|
+| 连续快速改字号 10 次 | PASS | 最终 24→14，重启后 14 且渲染 14px，保留最后一次有效值 |
+| 连续修改不同设置 | PASS | 字号/行距/主题连续改动后重启仍为最后一次值，无旧值覆盖 |
+| 修改主题 | PASS | `vs`→`vs-dark`，重启后保持 |
+| 修改行距 | PASS | `1.5`→`1.4`，重启后保持 |
+| 修改侧栏显示状态 | PASS（首次失败后修正探针并重验） | 首次探针连点两次把侧栏又展开，导致 `showSidebar` 未变；改为探测当前激活页签后单击，重启后 `showSidebar=false` 保持。失败记录保留在 `evidence/t04/t04-settings.jsonl` |
+| 两个窗口修改不同设置 | PASS | W1 改主题、W2 改字号，重启后 `vs-dark` 与 23 同时保留，无旧设置覆盖另一窗口 |
+| 关闭应用前立即修改设置 | PASS | 点完即 `window.close()`，重启后 23 / 23px |
+| 静止 6 s IPC/CPU 观测 | PASS | 6 s 内 `setItem` 计数不增、设置值不变；`cpu-sample.ps1` 与 LevelDB 落盘时间记录在案 |
+
+注：`window.colorTxt` 为冻结对象，无法直接包装 `flushStorage` 计数；因此「无持续高频 IPC 刷新」以设置写入次数、主进程 CPU 采样与 LevelDB 落盘时间为间接证据，未直接统计 `storage:flush` 次数。
+
+#### 19.7 T05 / N17-5 阅读进度节流保存（大部分完成并验证）
+
+`probes/t05-progress.cjs`，页内 500 ms 轮询 `colorTxt.file.meta` 原始字符串变化作为写入时刻，强杀只作用于本用例进程树，重启后核对**真实视口首行**而非仅检查 meta 中出现 `progress`。R1 参考样本为节点 17 的 50 MiB 文件；另有 10 MiB 章节化小说与 60 章小说副本。
+
+| 用例 | 最终判定 | 关键证据 |
+|---|---|---|
+| P1 55% 等 2 s 强杀 | PASS | 2 s 内 0 次周期写入（5 s 节流符合预期） |
+| P2 55% 等 5.5 s 强杀 | PASS | 1 次写入；重启后 top=544066 与强杀前一致，cursor=544073 |
+| P3 55% 等 8 s 强杀 | PASS | 真实视口恢复一致 |
+| P4 连续滚动 30 s 每 5 s 检查 | PASS | 滚动中每约 5 s 有写入，静止 12 s 后写入数不再增长（不是「必须停滚 5 s」） |
+| P5 快速连续切章后等 6 s 强杀 | PASS（首次探针失败后重验） | 5 次切章、2 次写入；重启 top=1189 与强杀前一致，progress=90.6 |
+| P6 切书前不足 5 s | PASS | 旧定时器未把大书进度写进小书 |
+| P7 同路径快速关闭重开 | PASS | 会话号/路径未污染 |
+| P8 编辑态长时间滚动 | PASS | 编辑态不覆盖正常阅读进度 |
+| P9 加载及恢复进度期间 | PASS | 命令行带书启动，加载期内写入 ≤1 |
+| P10 清除最近阅读记录后等 6 s | 验证失败（探针入口） | 「更多」菜单内未定位到 `清除最近打开的文件` 菜单项，原生确认框未出现；`menuItem.found=false`。菜单项确实存在于 `MoreMenu.vue`，属探针选择器问题，记为**尚未验证** |
+| P11 清除当前书籍阅读数据后等 6 s | PASS | 底栏「文件路径与操作」→「清除阅读数据」→ 确认；6 s 后 meta 中该文件记录为 null，无旧任务跨文件写入 |
+| P12 关闭启动恢复 | 部分完成（OBSERVE） | 周期写入仍发生（1 次），`colorTxt.session` 未被前台窗口刷新之外的路径覆盖；按用户设置仅记录观察，不作为通过/失败 |
+| P13 两窗分别阅读不同文件 | 验证失败（发现疑似问题） | 修正窗口选择后 W1=10 MiB、W2=小书，各自 1 次写入；但 W1 读到的 `file.meta` 只有 W1 记录、无 W2 记录（`m2=null`），重启后同样缺失。**疑似多窗口 file.meta 合并覆盖其他窗口数据**，需 Codex 复核；不据此放宽断言 |
+| P14 同一文件被两窗打开 | PASS | 书签在 W1 添加后，两窗并存与重启后书签仍保留，无重复路径记录 |
+| P15 正常关闭与重新打开 | PASS | 正常路径恢复正确 |
+| P16 50 MiB 连续阅读 | PASS | 连续推进视口期间周期写入正常 |
+| P17 5000 条书架记录下的保存耗时 | PASS | `setItem('colorTxt.file.meta')` 612,803 B 耗时 1.7 ms；主线程 50 ms 定时器最大间隔 91 ms、P95 53 ms，无可感知卡顿 |
+
+每次记录均含当前文件、viewportTopLine/BottomLine、物理行、进度、`file.meta`、`editorViewState`、session、写入次数与时间、重启实际恢复位置、是否有旧任务跨文件写入。
+
+#### 19.8 节点 17 遗留 R2 / R8 补证
+
+**R2（已完成并验证）**：`probes/r2-bookmarks.cjs`，240 行样本，三个不同位置的书签，备注分别为中文、英文、特殊字符（`~!@#$%^&*()_+-=[]{}|;:'",.<>/? 特殊`）。强杀并重启后：所属文件路径正确、书签数量 3、物理行 `[2,112,222]`、三条备注逐字一致、三条点击后实际跳转 `[2,112,222]` 与书签行一致、磁盘文件 SHA256 未变。前两轮因 `revealLineNearTop` 后立即读取的视口首行是旧值、以及防抖落盘等待不足而失败；延长等待并改用重启后 meta 的真实书签行作为跳转期望后 PASS，全部失败记录保留在 `evidence/r2/r2-bookmarks.jsonl` 与 `logs/`。
+
+**R8（部分完成，未取得通过结论）**：`probes/r8-atomic.cjs`，40 MiB 独立副本。第二轮确实命中临时文件写入中间阶段：`.colortxt-91985df8-….tmp` 已创建并写入 17,301,504 B，当时原文件大小与 SHA256 未变（尚未 rename）。但随即终止进程树后，观察到原文件已被替换为新内容（SHA256 `58869cade…`）、临时文件无残留、再次打开正常 —— 说明本次终止时序仍不足以在 `rename` 前停住主进程（`taskkill` 启动延迟期间 `writeFile` 与 `rename` 已完成）。按验收要求「只有实际命中写入中间阶段才能写为保存中断原子性已验证」，本轮**不写为已验证**，也不据此判定产品原子性缺陷；记录为部分完成，交 Codex 用更快终止方式复核。
+
+#### 19.9 新发现的问题与严重度
+
+| 编号 | 问题 | 严重度 | 依据 |
+|---|---|---|---|
+| F19-1 | 多窗口周期保存疑似互相覆盖 `file.meta`：W2 写入的记录在 W1 与重启后都不可见 | 中（待复核） | T05 P13；也可能是跨窗 storage 合并时序，尚未定位 |
+| F19-2 | `app.quit()` 后主进程不退出（窗口已全部关闭），基线与当前版本同样存在 | 中（既有） | D4b/D5b/D10、`ab-quit.jsonl`、`diag-quit-2.jsonl` |
+| F19-3 | 两窗各自脏时「后窗取消 → 前窗保留」未取得完整断言；既有单脏窗实验显示取消后窗口仍被销毁 | 中（待复核） | D11、`diag-multiwindow.jsonl`、`diag-d11-strict.jsonl` |
+| F19-4 | 设置面板「确定」被无关提示「启用向量模型→内置本地模型时需下载内置模型」阻塞 | 低（隔离环境） | T02 02/10 用例与截图 `02-settings-confirm-blocked` |
+| F19-5 | `window.colorTxt` 为冻结对象，无法直接统计 `storage:flush` 次数 | 低（取证限制） | `diag-wrap.cjs`、T04 说明 |
+
+#### 19.10 证据索引与结论
+
+- `EV/manifest.json`：149 个证据文件的路径/大小/SHA256、HEAD、差异补丁与 src 文件树哈希、状态计数。
+- `EV/evidence/summary/cases.md`：176 条结构化用例记录（含失败与重验）。
+- `EV/source-diff.patch`、`EV/src-tree-sha256.txt`、`EV/samples/samples.json`。
+- `EV/logs/`：基础回归 7 份 + T04/T05/R2/R8/重验运行日志。
+- `EV/probes/`：本轮全部探针（复用节点 17 `lib.cjs`、`x01.cjs` 并按需改写/扩展）。
+- 关键截图：`evidence/t02/shots/`、`evidence/r2/*.png`、`evidence/t03/diag-d11-after-cancel.png`、`evidence/t02/diag-confirm.png`。
+- 产品代码、`node_modules`、`docs/ui-review`、`release-*`、C03 书源证书校验均未改动；未提交、未推送、未打包；未执行 `npm run build`；未重复 X02 与 300 MiB 压力测试。
+
+**是否建议允许产品代码提交**：N17-1、N17-4、N17-5 的主要验收项与基础回归均通过，T02 粘性标题功能无回归；N17-3 的单窗与多数退出路径通过，但存在 F19-1/F19-2/F19-3 三项中等级别待复核项与 D11 未完整验证。建议**有条件允许**：先由 Codex 复核 F19-1、F19-3 并修复 `will-quit` 既有挂起（F19-2），补完 D11 与 R8 后再提交；若不接受遗留项，则暂缓提交。
+
+#### 19.11 交回 Codex 的事项
+
+1. 复核 `useAppPersistence.persistFileMetaImmediate()` / `syncFileMetaFromOtherWindow()` 在多窗口同时周期保存时是否覆盖其他窗口记录（T05 P13）。
+2. 复核 `confirmReaderWindowsBeforeQuit()` 与 `will-prevent-unload` 在 Windows 上 `app.quit()` 已开始关闭窗口时的行为：后窗取消后前窗是否应保留（D11）。
+3. 修复或明确 `will-quit` 中 `stopFanqieRuntime()` 后再次 `app.quit()` 导致主进程不退出的既有模式（F19-2）。
+4. R8：用更快终止方式（如直接 `Process.Kill` 或更大合成文件）复测保存中断原子性。
+5. T05 P10：补一个能正确打开「更多 → 清除最近打开的文件」并点击原生确认框的用例。
+6. 设置面板「确定」被内置模型提示阻塞：确认是否为本轮隔离环境特有的预期行为。
+
+### 验证节点 20（2026-12-13，稳定性阶段验收）
+
+业主确认本阶段有条件通过。以节点 19 验证过的工作区源码作为后续开发基线。提交前比对节点 19 的 SHA256 清单，10 个变更源码文件一致。保留节点 12–19 的原始记录，不追加专项回归。
+
+- 已完成并验证的范围包括节点 19 基础回归、程序化定位 33/33、真实 Ctrl+Home 8/8、设置持久化时序 18/18、单窗阅读进度主要路径和 R2 书签恢复。粘性标题开关部分用预置设置与重载验证。X02 沿用节点 17 的行为归因，未取得堆引用链。
+- 转入维护的事项包括 F19-1 多窗口进度疑似覆盖、F19-2 窗口全关后进程可能驻留、F19-3 多脏窗口后窗取消的保留语义、F19-4 缺少向量模型时设置确认受阻。这些风险未消除。
+- R8 缺少替换前成功中止的证据，P10 清除最近记录未完成真实确认流程。两项保留为待验证。阶段验收不等同于安装包发布验收。

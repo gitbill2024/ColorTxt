@@ -11,11 +11,11 @@
 </p>
 
 <p align="center">
-  <strong>一款会给内容上色的本地 TXT 小说阅读器，带给你不一样的阅读体验！</strong>
+  <strong>支持本地电子书与在线小说的桌面阅读器，用内容上色、划线笔记和 AI 辅助阅读。</strong>
 </p>
 
 <p align="center">
-还有章节识别、简繁互转、划线标注、记笔记、词典、翻译、多角色语音朗读、AI 阅读助手、书源找书等功能。
+在同一窗口中使用书架、找书、发现和番茄小说，还支持章节识别、简繁互转、词典、翻译、多角色语音朗读与 AI 阅读助手。
 </p>
 <p align="center">
   <img src="./images/章节列表.jpg" width="600">
@@ -23,13 +23,13 @@
 
 
 <h3 align="center">
-  <a href="#下载">下载</a> ｜ <a href="#功能特性">功能特性</a> ｜ <a href="./IMAGES.md">预览图</a> ｜ <a href="#常见问题">常见问题</a>
+  <a href="#下载">下载</a> ｜ <a href="#功能特性">功能特性</a> ｜ <a href="./IMAGES.md">预览图</a> ｜ <a href="#文档">文档</a> ｜ <a href="#常见问题">常见问题</a>
 </h3>
 
 
 ## 下载
 
-按操作系统选择安装包 `v3.8.14`（也可前往 [Releases](https://github.com/ssnangua/ColorTxt/releases) 查看全部版本与更新说明）：
+下表链接指向[上游 ColorTxt 的 v3.8.14 发行版](https://github.com/ssnangua/ColorTxt/releases/tag/v3.8.14)。本仓库的功能说明以当前源码为准，下载上游安装包可能看不到这里新增的功能。要体验本仓库的改动，请参阅[开发文档](./DOCS.md)。
 
 | 系统 | 下载 |
 | --- | --- |
@@ -67,9 +67,9 @@ Electron 默认使用 npmmirror 镜像及本机缓存，保留文件校验；已
 
 ## 功能特性
 
-
 |  | 功能 | 说明 |
 | :---: | --- | --- |
+|  | 统一书架 | 在主窗口集中管理本地书籍与在线小说，可按来源、分类筛选和排序 |
 |  | 本地文件阅读 | 支持本地 `.txt` / `.md` 文件 |
 |  | 其他电子书 | 支持常见的电子书格式（如 `.epub`），打开时会转换为 `.md` 进行加载 |
 |  | 彩读书包 | 可导入/导出彩读专用的 `.ctz` / `.ctzx` 书包文件，方便分享和跨设备同步 |
@@ -93,7 +93,8 @@ Electron 默认使用 npmmirror 镜像及本机缓存，保留文件校验；已
 | <img src="./src/renderer/src/assets/AI_chat.svg" width="18" height="18" alt=""> | **AI 阅读助手** | 可以让 **AI** 帮忙分析剧情、回答小说相关问题（支持生成 <img src="./src/renderer/src/assets/mindmap.svg" width="18" height="18" alt=""> **思维导图** / <img src="./src/renderer/src/assets/wordcloud.svg" width="18" height="18" alt=""> **词云图**） |
 | <img src="./src/renderer/src/assets/character.svg" width="18" height="18" alt=""> | **角色卡生成** | 借助 **AI** 检索小说中角色的相关信息生成摘要，通过 **文生图** 生成角色立绘 |
 | <img src="./src/renderer/src/assets/AI_compose.svg" width="18" height="18" alt=""> | **AI 智能排版** | 让 **AI** 对文本进行排版，可自动处理硬换行、修正标点符号等 |
-| <img src="./src/renderer/src/assets/findBook.svg" width="18" height="18" alt=""> | 书源找书 | 可多源搜索，支持在线阅读或整书下载（入口：「更多 → 找书」） |
+| <img src="./src/renderer/src/assets/findBook.svg" width="18" height="18" alt=""> | 书源找书与发现 | 左侧「找书」支持多源搜索，「发现」浏览书源分类；支持在线阅读与整书下载 |
+| <img src="./src/renderer/src/assets/fanqie.svg" width="18" height="18" alt=""> | 番茄小说 | 左侧「番茄」可搜索、加入书架与在线阅读，内置核心目前支持 Windows x64 |
 | <img src="./src/renderer/src/assets/WebDAV.svg" width="18" height="18" alt=""> | **WebDAV** | 用于跨设备同步应用配置、书包 |
 | <img src="./src/renderer/src/assets/dictionary.svg" width="18" height="18" alt=""> | 词典 | 查询词语释义，支持导入本地词库 |
 | <img src="./src/renderer/src/assets/translate.svg" width="18" height="18" alt=""> | 翻译 | 翻译选中文本，支持 AI 翻译和多种翻译服务 |
@@ -109,6 +110,12 @@ Electron 默认使用 npmmirror 镜像及本机缓存，保留文件校验；已
 |  | 最近打开记录 | 记录最近打开的文件 |
 | <img src="./src/renderer/src/assets/shortcut.svg" width="18" height="18" alt=""> | **摸鱼快捷键** | 摸鱼时可以快速隐藏阅读器 |
 | <img src="./src/renderer/src/assets/new_window.svg" width="18" height="18" alt=""> | 多窗口 | 支持同时打开多个窗口 |
+
+### 书架与在线阅读
+
+主窗口左侧提供「书架 / 找书 / 发现 / 番茄」入口，书架可切换「本地」与「找书」来源。导入 Legado 文本书源后，可通过「找书」搜索书名、作者，或在「发现」中浏览书源分类。
+
+在线阅读支持章节目录、章节内搜索、划词高亮、划线笔记和章节标题冻结。点击书架中的在线书名可在左侧查看书籍信息与目录，再通过「返回上一级」回到原列表。
 
 ### 关于「其他电子书格式」的支持
 
@@ -381,9 +388,12 @@ ColorTxt/
 
 </details>
 
-## 其他
+## 文档
 
 - [开发文档](./DOCS.md)
+- [书源快速创建指南](./docs/书源快速创建指南.md)：创建、调试书源的流程与常见问题。
+- [书源规则参考手册](./docs/书源规则参考手册.md)：选择器、请求参数、变量和规则字段参考。
+- [Legado 扩展机制与 API 参考](./docs/Legado扩展机制与API参考.md)：扩展机制、接口与数据对象参考。
 - [更新日志](./CHANGELOG.md)
 
 ## 相关
