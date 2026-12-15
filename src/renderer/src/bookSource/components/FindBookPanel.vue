@@ -49,6 +49,7 @@ import {
 } from "../composables/useBookSource";
 import { useBookshelfCoverUrls } from "../composables/useBookshelfCoverUrls";
 import type { BookSourceListItem, Book, BookChapter, SearchBookItem } from "@shared/bookSource/types";
+import FanqieDiscoverPanel from "./FanqieDiscoverPanel.vue";
 import { FANQIE_SOURCE_URL } from "@shared/fanqie/types";
 import { appLog } from "../../services/appDialog";
 import { appToast } from "../../services/appToast";
@@ -410,6 +411,14 @@ const panelOpen = computed({
 
 const sourceQuery = ref("");
 const fanqieQuery = ref("");
+const showingFanqieResults = ref(false);
+const visitedFanqie = ref(false);
+watch(mainTab, tab => {
+  if (tab === "fanqie") visitedFanqie.value = true;
+}, { immediate: true });
+watch(fanqieQuery, value => {
+  if (!value.trim()) showingFanqieResults.value = false;
+});
 const query = computed({
   get: () => (mainTab.value === "fanqie" ? fanqieQuery.value : sourceQuery.value),
   set: (value: string) => {
@@ -576,7 +585,10 @@ const search = (
     precisionSearch?: boolean;
     excludeSourceUrls?: string[];
   },
-) => activeSearch.value.search(key, options);
+) => {
+  if (mainTab.value === "fanqie") showingFanqieResults.value = true;
+  return activeSearch.value.search(key, options);
+};
 const loadMore = () => activeSearch.value.loadMore();
 const cancel = () => activeSearch.value.cancel();
 const clearShortCircuitSearch = () => {
@@ -1695,6 +1707,8 @@ defineExpose({
           >
             {{ searching ? "停止" : "搜索" }}
           </button>
+          <button v-if="mainTab === 'fanqie' && showingFanqieResults" class="btn" type="button"
+            @click="showingFanqieResults = false">返回发现</button>
           <div ref="searchOptionsBtnRef" class="findBookSearchMore">
             <IconButton
               :icon-html="icons.more"
@@ -2107,7 +2121,10 @@ defineExpose({
         @managing-change="bookshelfManaging = $event"
       />
 
-      <div v-show="mainTab === 'search' || mainTab === 'fanqie'" class="findBookSearchPane">
+      <FanqieDiscoverPanel v-if="visitedFanqie"
+        v-show="mainTab === 'fanqie' && !showingFanqieResults"
+        @open-book="onOpenBook" />
+      <div v-show="mainTab === 'search' || (mainTab === 'fanqie' && showingFanqieResults)" class="findBookSearchPane">
         <div v-if="showSearchStatus" class="findBookStatus">
           <div
             v-if="pageLoading"

@@ -368,3 +368,80 @@ export async function probeFanqieBackend(timeoutMs = 3_000): Promise<FanqieBacke
     return { ...current, ok: false, state: "failed", message: "番茄引擎暂时不可用，请重试" };
   }
 }
+
+import type { FanqieRankQuery, FanqieRankOption } from "@shared/fanqie/types";
+
+function rows(value: unknown) {
+  return Array.isArray(value) ? value.map(asObject).filter((v): v is Record<string, unknown> => !!v) : [];
+}
+
+function novel(cell: Record<string, unknown>) {
+  const book = rows(cell.book_data)[0];
+  // 只接受小说区块中的正文书卡，不递归采集帖子、音频或关联媒体。
+  if (!book || String(book.genre) !== "0" || String(book.type) !== "0" ||
+      typeof book.book_id !== "string" || !/^\d{1,20}$/.test(book.book_id)) return null;
+  return extractBookItem(book);
+}
+
+function options(raw: unknown, label: string, field: string): FanqieRankOption[] {
+  const result = new Map<number, string>();
+  for (const row of rows(raw)) {
+    const value = row[field], name = str(row[label]);
+    if (name && typeof value === "number" && Number.isSafeInteger(value) && value >= 0) result.set(value, name);
+  }
+  return Array.from(result, ([value, name]) => ({ value, name }));
+}
+
+export async function fetchDiscovery(cursor?: import("@shared/fanqie/types").FanqieCursor) {
+  if (cursor !== undefined && (!Number.isSafeInteger(cursor?.offset) || cursor.offset <= 0 ||
+      typeof cursor.session !== "string" || cursor.session.length > 2048)) throw new FanqieBackendError("推荐分页参数无效");
+  const offset = cursor?.offset ?? 0;
+  const data = asObject(unwrapData(await requestJson("/api/v1/recommend/homepage", { tab_type: 2, offset, session_id: cursor?.session }, 30000)));
+  const tab = rows(data?.tab_item).find(t => t.tab_type === 2);
+  if (!Array.isArray(tab?.cell_data)) throw new FanqieBackendError("小说首页数据格式异常");
+  const cells = rows(tab.cell_data);
+  const rank = cells.find(c => c.show_type === 511);
+  const catalog = asObject(rank?.rank_with_category_data);
+  const id = str(rank?.cell_id_str);
+  const books = new Map<string, FanqieSearchItem>();
+  for (const feed of cells.filter(c => c.show_type === 384)) {
+    for (const group of rows(feed.cell_data).filter(c => c.show_type === 385)) {
+      for (const card of rows(group.cell_data)) {
+        for (const book of rows(card.book_data)) {
+          const item = novel({ book_data: [book] });
+          if (item) books.set(item.bookId, item);
+        }
+      }
+    }
+  }
+  // 外层页签的偏移量随请求推进，内层 385 的 next_offset 只是本批卡片数。
+  const next = num(tab.next_offset);
+  return {
+    next: Number.isSafeInteger(next) && next > offset
+      ? { offset: next, session: str(tab.session_id) || cursor?.session || "" } : null,
+    id,
+    boards: /^\d{1,20}$/.test(id) ? options(catalog?.rank_algo_list, "rank_name", "rank_algo")
+      .filter(({ name }) => !/短剧|漫剧|漫画|听书|音频|有声|视频|影视/.test(name)) : [],
+    categories: options(catalog?.sub_info_list, "info_name", "info_id"),
+    books: [...books.values()],
+  };
+}
+
+export async function fetchRankPage(q: FanqieRankQuery) {
+  if (typeof q?.id !== "string" || !/^\d{1,20}$/.test(q.id) ||
+      ![q.algo, q.category, q.offset].every(n => Number.isSafeInteger(n) && n >= 0)) {
+    throw new FanqieBackendError("榜单参数无效");
+  }
+  const data = asObject(unwrapData(await requestJson("/api/v1/rank/" + q.id, {
+    algo_type: q.algo, rank_sub_info_id: q.category, offset: q.offset || undefined,
+  }, 30000)));
+  const view = asObject(data?.cell_view);
+  if (!Array.isArray(view?.cell_data)) throw new FanqieBackendError("榜单数据格式异常");
+  const cards = rows(view.cell_data).flatMap(c => Array.isArray(c.book_data) ? [c] : rows(c.cell_data));
+  const entries = cards.flatMap((card, i) => {
+    const book = novel(card);
+    return book ? [{ book, position: q.offset + i + 1 }] : [];
+  });
+  const next = num(data?.next_offset);
+  return { entries, next: data?.has_more === true && Number.isSafeInteger(next) && next > q.offset ? next : null };
+}

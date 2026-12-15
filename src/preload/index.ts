@@ -1624,6 +1624,8 @@ const api = {
       TRANSLATION_IPC.translate,
       payload,
     ) as Promise<TranslationResponse>,
+  fanqieHome: (cursor?: Parameters<FanqieIpcApi["fanqieHome"]>[0]) => ipcRenderer.invoke(FANQIE_IPC.home, cursor) as ReturnType<FanqieIpcApi["fanqieHome"]>,
+  fanqieRank: (query: Parameters<FanqieIpcApi["fanqieRank"]>[0]) => ipcRenderer.invoke(FANQIE_IPC.rank, query) as ReturnType<FanqieIpcApi["fanqieRank"]>,
   fanqieStatus: () =>
     ipcRenderer.invoke(FANQIE_IPC.status) as ReturnType<
       FanqieIpcApi["fanqieStatus"]

@@ -18,6 +18,7 @@ import type {
 } from "@shared/bookSource/types";
 
 import {
+  fetchDiscovery, fetchRankPage,
   getFanqieBookDetail,
   getFanqieChapterContent,
   getFanqieDirectory,
@@ -236,4 +237,16 @@ function decodeEntities(s: string): string {
       const c = Number(n);
       return Number.isFinite(c) ? String.fromCodePoint(c) : "";
     });
+}
+
+export async function discoverFanqie(cursor?: import("@shared/fanqie/types").FanqieCursor) {
+  const page = await fetchDiscovery(cursor);
+  return { ...page, books: page.books.map(fanqieSearchItemToSearchBook) };
+}
+
+export async function listFanqieRank(query: import("@shared/fanqie/types").FanqieRankQuery) {
+  const page = await fetchRankPage(query);
+  return { ...page, entries: page.entries.map(({ position, book }) => ({
+    position, book: fanqieSearchItemToSearchBook(book),
+  })) };
 }

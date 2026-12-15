@@ -47,3 +47,18 @@ export type FanqieBackendStatus = {
   /** 后端进程是否在运行（通过 /health 探测） */
   running: boolean;
 };
+
+export type FanqieRankQuery = { id: string; algo: number; category: number; offset: number };
+export type FanqieRankOption = { name: string; value: number };
+export type FanqieCursor = { offset: number; session: string };
+export type FanqieDiscovery = {
+  next: FanqieCursor | null;
+  id: string;
+  boards: FanqieRankOption[];
+  categories: FanqieRankOption[];
+  books: import("../bookSource/types").SearchBookItem[];
+};
+export type FanqieRankPage = {
+  entries: { position: number; book: import("../bookSource/types").SearchBookItem }[];
+  next: number | null;
+};
